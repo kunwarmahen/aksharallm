@@ -17,6 +17,7 @@ circles" and writes those integers. The rest of the chapter goes the way real im
 | G4b | our own contrastive judge, and scenes that also say size and place | judge agrees with the reader at kappa ~0.9; scenes 91% seen (the autoencoder's ceiling), 85% held out at guidance 3 | [G4b](#g4b-a-judge-that-learned-2026-11-23) |
 | G4c | real COCO photos from people's captions | own caption in the top 5 of 1,000: 18% (g1) / 60% (g3), real photos 34%, chance 0.5% | [G4c](#g4c-real-photos-built-2026-11-23) |
 | G4c, sharper | a patch discriminator beside the photo autoencoder's pixel loss | drawings keep 68% of real fine detail (was 47%); top 5 at g1 22% (p 0.005) | [Sharper photos](#sharper-photos-built-2026-11-23) |
+| G4c, larger | the same recipe at 128×128, same compression and token count | autoencoder top 5 31% (was 26%); drawings sharper but top 5 at g1 18% vs 22% (p 0.025) | [Larger photos](#larger-photos-built-2026-11-24) |
 
 Lessons 29–36 break one piece each: the judge, guidance, the velocity, the latent's scale, a
 held-out phrasing, the contrastive targets, the side the padding goes on, and the sign of the
@@ -1073,11 +1074,38 @@ python -m aksharallm.pictures coco-report flow-coco128-gan --guidance 1
 python -m aksharallm.pictures coco-compare A.json B.json                  # vs flow-coco-gan's
 ```
 
-**Status**: built and smoke-tested end to end on the CPU (an untrained model at chance). The
-COCO archives were downloaded again (they had been deleted once the 64-px corpus was packed).
-Queued for the night windows from 2026-11-25 00:30 (`logs/queue/larger-1125.sh`): the
-autoencoder (~2 h), its report, the flow model (~5 h, two nights), its reports paired with
-`flow-coco-gan`'s.
+### Measured: 128 px against 64 px (2026-11-24/25)
+
+The autoencoder trained 60,000 steps in 1 h 51 min, and the flow model 60,000 steps over two
+daytime sessions (a pause at step 18,355; 0.27–0.30 s/step, 11 GB). The same 1,000 val captions
+and seeds as `flow-coco-gan`, judged by `clip-coco` at 64 px:
+
+| | 64 px (`ae-coco-gan` / `flow-coco-gan`) | 128 px (`ae-coco128-gan` / `flow-coco128-gan`) |
+|---|---|---|
+| autoencoder PSNR | 26.1 dB | **27.7 dB** |
+| real photos through the autoencoder: top 5 (real photos 33%) | 25.6% | **31.1%** |
+| real photos through the autoencoder: distance to the real photos | 0.022 | **0.004** |
+| drawings, sharpness at 64 px, g1 / g3 | 0.68 / 0.71 | **0.75 / 0.78** |
+| drawings, distance to the real photos, g1 / g3 (two halves of the real: 0.041) | 0.047 / 0.063 | **0.035** / 0.060 |
+| drawings, top 5 at g1 | **22.1%** | 18.1% (171 captions to 131, p 0.025) |
+| drawings, top 5 at g3 | **61.3%** | 55.4% (201 captions to 142, p 0.002) |
+
+![Real photos (top) and flow-coco128-gan drawings (bottom), guidance 3](img/flow-coco128-gan.png)
+
+**The bigger latent works and the drawings do not use it.** The autoencoder at 128 px loses
+almost nothing the judge reads (top 5 31% against the real photos' 33%, where the 64-px one
+stopped at 26%), so the ceiling on a drawing went up by five points. The drawings went the other
+way: sharper, closer to the real photos as a population, and *worse* at matching their own
+caption, on both guidance settings and significantly. Bears, stop signs, skiers, kitchens and
+tennis courts are recognisable; faces and lettering are no better than at 64 px.
+
+The likely reason is the one thing the design held fixed. The same 512×12 transformer reads the
+same 64 tokens, but each token is now a 2×2 patch of a 16×16 latent: 64 numbers rather than 16,
+for a picture with four times the pixels, in the same 60,000 steps. Texture is local and comes
+out well; *what goes where* is the part the caption decides, and that got harder at the same
+compute. Holding the model fixed answered the question it was meant to answer ("does a bigger
+picture help this drawer?", no) and points at the next one: 256 tokens (patch 1) or a bigger
+transformer at 128 px, which is a compute question, not a recipe one.
 
 ## Traps to keep
 

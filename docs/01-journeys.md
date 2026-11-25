@@ -839,7 +839,9 @@ python -m aksharallm.pictures coco-report flow-coco128-gan --guidance 1
 ```
 
 **How you know it worked:** faces and lettering in the gallery, and sharpness *at 64 px* above
-the 64-px model's; top 5 may move little, since the judge sees 64 px either way.
+the 64-px model's; top 5 may move little, since the judge sees 64 px either way. Measured: the
+sharpness rose (0.68 → 0.75) and top 5 *fell* (22% → 18%, p 0.025), so at the same model size
+and steps the bigger picture does not help ([doc 26](26-pictures.md) § Larger photos).
 
 **How you know G2 worked:** first run, 56 minutes on the card: 99% of seen captions and 100% of
 the never-seen purple triangles drawn right, against 89% / 70% for the best G1, no copies.
