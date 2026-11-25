@@ -533,6 +533,8 @@ class Handler(BaseHTTPRequestHandler):
                                     bool(data.get("use_tool", True)))
         if tab == "pictures" and action == "draw":
             return self.pictures.draw(data)
+        if tab == "pictures" and action == "video-draw":
+            return self.pictures.video_draw(data)
         if tab in ("tooluse", "tts", "pictures") and action == "compare":
             return getattr(self, tab).compare(str(data.get("a") or ""), str(data.get("b") or ""))
         if tab == "tts" and action == "clip":

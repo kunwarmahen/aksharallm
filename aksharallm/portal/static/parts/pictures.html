@@ -236,6 +236,60 @@
     </div>
 
     <div class="panel">
+      <h3>Moving pictures (G5)</h3>
+      <p class="panel-note">
+        Eight frames instead of one: “two red circles moving left” has to be two red circles in
+        <em>every</em> frame, the same two, a little further left each time. The flow model draws
+        all eight frames at once (512 tokens, attention across space and time), each frame in the
+        shapes autoencoder's latent. The reader checks every frame for count, colour and shape,
+        and the motion from where the shapes are in the first frame and the last.
+        <strong>Steady</strong> is the share of frames that read right, so a clip that flickers
+        or loses a shape for one frame shows up there before it shows up in <em>all</em>.
+        Held out of training: purple triangles, and <strong>circles moving up</strong> (circles
+        move every other way, and squares and triangles move up).
+      </p>
+      <div class="row">
+        <label class="field">Report <select id="pc-video-report"></select></label>
+      </div>
+      <div class="scroll-x"><table id="pc-video-table" class="grid"></table></div>
+      <p id="pc-video-note" class="panel-note"></p>
+      <div id="pc-video-gallery" class="pc-gen-gallery"></div>
+      <div class="row pc-draw-row">
+        <label class="field">Video model <select id="pc-video-gen"></select></label>
+        <label class="field">Sentence
+          <input id="pc-video-text" type="text" maxlength="120" value="three purple triangles moving up"></label>
+        <label class="field">Guidance <input id="pc-video-g" type="number" min="0" max="10" step="0.5" value="1"></label>
+        <label class="field">Clips <input id="pc-video-n" type="number" min="1" max="8" value="4"></label>
+        <button id="pc-video-draw" type="button">Draw</button>
+      </div>
+      <p id="pc-video-draw-note" class="panel-note"></p>
+      <div id="pc-video-drawn" class="pc-drawn"></div>
+      <pre id="pc-video-draw-cmd" class="au-cmd" hidden></pre>
+      <div class="row">
+        <label class="field">Per caption <input id="pc-video-k" type="number" min="1" max="32" value="4"></label>
+        <label class="field">Phrasing <select id="pc-video-phrasing">
+          <option value="canonical">canonical</option><option value="video_of">a video of …</option>
+          <option value="that_move">… that move …</option><option value="watch">watch …</option>
+          <option value="going">… going … (never trained on)</option></select></label>
+        <button id="pc-video-run" type="button">Make a video report</button>
+        <button id="pc-videos" class="ghost" type="button">Write the corpus</button>
+        <button id="pc-video-read" class="ghost" type="button">Check the reader on clips</button>
+      </div>
+      <div class="row">
+        <label class="field">a <select id="pc-va"></select></label>
+        <label class="field">b <select id="pc-vb"></select></label>
+        <button id="pc-vcompare" type="button">Compare</button>
+      </div>
+      <div class="scroll-x"><table id="pc-vcmp" class="grid"></table></div>
+      <pre id="pc-vcmp-cmd" class="au-cmd" hidden></pre>
+      <p class="panel-note">
+        Train with the dashboard's <strong>Start</strong>: <code>flow-video-shapes</code>. From
+        this page a report runs on the CPU (draws 180 captions × the clips per caption).
+        <span id="pc-video-data"></span>
+      </p>
+    </div>
+
+    <div class="panel">
       <h3>Run it from here</h3>
       <p class="panel-note">
         Train a tokenizer with the dashboard's <strong>Start</strong> (runs

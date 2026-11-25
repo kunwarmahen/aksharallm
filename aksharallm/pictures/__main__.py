@@ -24,6 +24,15 @@ G2, flow matching in pixels: `draw` and `gen-report` take a G2 run the same way
 tokenizer's latent: `pictures latents imgtok-shapes` encodes the corpus, `flow-latent-shapes`
 trains on it, and `--snap` re-quantizes a drawn latent before the decoder paints it.
 
+G5, short videos of moving shapes:
+
+    python -m aksharallm.pictures videos                     # the corpus: descriptions + seeds
+    python -m aksharallm.pictures video-read                 # the judge on originals: must be 100%
+    python -m aksharallm.pictures video-latents ae-shapes    # every frame to the latent
+    python -m aksharallm.pictures video-report flow-video-shapes --guidance 1
+    python -m aksharallm.pictures video-compare A.json B.json
+    python -m aksharallm.pictures video-draw flow-video-shapes "two red circles moving left"
+
 Training is `scripts/audio.sh imgtok-shapes` (or `python -m aksharallm.pictures.train
 configs/imgtok-shapes.yaml`), `scripts/audio.sh imggen-shapes` for G1, and
 `scripts/audio.sh flow-shapes` for G2.
@@ -577,6 +586,147 @@ def cmd_coco_compare(args) -> int:
     return 0
 
 
+def cmd_videos(args) -> int:
+    from .video import videos_corpus
+    videos_corpus(args.out, n_clips=args.n, seed=args.seed)
+    return 0
+
+
+def cmd_video_read(args) -> int:
+    """The positive control: every original clip must read right. With --through, the same
+    clips through an autoencoder and back: the ceiling for anything drawn in its latent."""
+    import numpy as np
+
+    from .video import VideoManifest, judge_clip, through
+    man = VideoManifest.load(Path(args.corpus) / "manifest.json")
+    n = min(args.n or man.n_images, man.n_images)
+    idx = list(range(man.n_images - n, man.n_images))         # the val end of the corpus
+    clips = np.stack([man.clip(i) for i in idx])
+    label = "originals"
+    if args.through:
+        from .train import load_coder
+        coder, _ = load_coder(find_checkpoint(args.through), _device(args.device))
+        clips = np.concatenate([through(coder, clips[i:i + 64], _device(args.device))
+                                for i in range(0, n, 64)])
+        label = f"through {args.through}"
+    rows = [judge_clip(c, man.facts[i]) for c, i in zip(clips, idx)]
+    print(f"{args.corpus}: {n} clips ({label})")
+    for a in ("count", "colour", "shape", "motion", "all"):
+        print(f"  {a:<7} {np.mean([r[a] for r in rows]) * 100:6.2f}%")
+    print(f"  frames steady {np.mean([r['steady'] for r in rows]) * 100:.2f}%")
+    return 0
+
+
+def cmd_video_latents(args) -> int:
+    from .video import encode_video_latents
+    ck = find_checkpoint(args.coder)
+    name = Path(args.corpus).name
+    out = args.out or f"data/pictures/latents-{ck.parent.name}-{name}"
+    encode_video_latents(ck, args.corpus, out, device=_device(args.device))
+    return 0
+
+
+def _load_video_model(name: str, device: str):
+    from .flow import load_flow
+    from .train import load_coder
+    root = _root()
+    path = find_checkpoint(name, root)
+    model, fc, blob = load_flow(path, device, root)
+    if fc.frames < 2:
+        raise SystemExit(f"{path} draws still pictures (frames {fc.frames}); use gen-report/draw")
+    coder, _ = load_coder(root / fc.tokenizer if not Path(fc.tokenizer).is_absolute()
+                          else fc.tokenizer, device)
+    return path, model, coder, blob
+
+
+def _print_video(rep: dict) -> None:
+    print("                         n   count  colour   shape  motion     all  steady")
+    rows = [("seen", rep["seen"])] + [(f"held out: {k}", v) for k, v in rep["held_out"].items()]
+    for label, g in rows:
+        if g:
+            print(f"  {label:<23}{g['n']:>4} " + " ".join(
+                f"{g[a] * 100:>6.1f}%" for a in ("count", "colour", "shape", "motion", "all", "steady")))
+
+
+def cmd_video_report(args) -> int:
+    from .video import gallery, report
+    device = _device(args.device)
+    path, model, coder, blob = _load_video_model(args.checkpoint, device)
+    rep, clips = report(model, coder, k=args.k, guidance=args.guidance, steps=args.steps,
+                        seed=args.seed, phrasing=args.phrasing, device=device)
+    run = path.parent.name
+    stem = f"video-{run}-step{blob.get('step')}-g{args.guidance:g}-k{args.k}"
+    if args.steps:
+        stem += f"-n{args.steps}"
+    if args.seed:
+        stem += f"-s{args.seed}"
+    if args.phrasing != "canonical":
+        stem += f"-p{args.phrasing}"
+    root = _root()
+    names = gallery(clips, rep, root / RESULTS / stem / "clips")
+    print(f"{path} (G5, step {blob.get('step')}): {args.k} clips for each of "
+          f"{len(rep['facts'])} captions, guidance {args.guidance:g}, {rep['seconds']}s\n")
+    _print_video(rep)
+    worst = sorted((p for p in rep["per_caption"] if p["held_out"]), key=lambda p: p["all"])[:5]
+    print("\n  weakest held-out captions: " + "  ".join(
+        f"{p['caption']} {p['all'] * 100:.0f}%" for p in worst))
+    out = rep | {"checkpoint": str(path), "run": run, "step": blob.get("step"),
+                 "gallery": [f"{stem}/{n}" for n in names]}
+    f = root / RESULTS / f"{stem}.json"
+    f.write_text(json.dumps(out, indent=1))
+    print(f"\nwrote {f}  (gallery: {stem}/clips-seen.gif, -held.gif)")
+    return 0
+
+
+def cmd_video_compare(args) -> int:
+    from .video import compare
+    a, b = (json.loads(Path(f).read_text()) for f in (args.a, args.b))
+    for part, r in compare(a, b, by_fact=args.by_fact).items():
+        p = "–" if r["p"] is None else f"{r['p']:.3g}"
+        print(f"{part:<20} n {r['n']:>4}   a {r['a'] * 100:5.1f}%   b {r['b'] * 100:5.1f}%   "
+              f"b only {r['b_only']:>3}   a only {r['a_only']:>3}   p {p}")
+    print(f"\na = {args.a}\nb = {args.b}")
+    return 0
+
+
+def cmd_video_draw(args) -> int:
+    from .flow import draw
+    from .video import judge_clip, strip, write_gif
+    device = _device(args.device)
+    path, model, coder, blob = _load_video_model(args.checkpoint, device)
+    clips = draw(model, [args.caption] * args.n, guidance=args.guidance, steps=args.steps,
+                 seed=args.seed, device=device, tokenizer=coder)
+    want = _video_fact(args.caption)
+    print(f"{path} (G5, step {blob.get('step')}): {args.n} x {args.caption!r} at guidance "
+          f"{args.guidance:g}")
+    for i, c in enumerate(clips):
+        if want:
+            v = judge_clip(c, want)
+            print(f"  #{i}: {'ok   ' if v['all'] else 'WRONG'} moved {v['read_motion']}, "
+                  f"frames steady {v['steady'] * 100:.0f}%")
+    if not want:
+        print("  (no count, colour, shape and motion found in the sentence: not judged)")
+    out = Path(args.out or _root() / RESULTS / "draw" / (args.caption.replace(" ", "-") + ".gif"))
+    write_gif(out, clips, cols=min(args.n, 8), scale=3)
+    from ..vision.image import write_png
+    write_png(out.with_suffix(".png"), strip(clips, scale=2))
+    print(f"wrote {out} (and the frames as {out.with_suffix('.png').name})")
+    return 0
+
+
+def _video_fact(text: str) -> dict | None:
+    """One count, colour, shape and motion word in a sentence -> a fact, else None."""
+    import re
+
+    from .phrases import fact_from_text
+    from .video import MOTIONS
+    f = fact_from_text(text)
+    moves = {w for w in re.findall(r"[a-z]+", text.lower()) if w in MOTIONS}
+    if f is None or len(moves) != 1:
+        return None
+    return {"count": f["count"], "colour": f["colour"], "shape": f["shape"], "motion": moves.pop()}
+
+
 def cmd_gen_compare(args) -> int:
     from .score import compare
     a, b = (json.loads(Path(f).read_text()) for f in (args.a, args.b))
@@ -718,6 +868,49 @@ def main(argv=None) -> int:
     s.add_argument("--by-fact", action="store_true",
                    help="G4a: pair two phrasings of the same facts (the captions differ)")
     s.set_defaults(fn=cmd_gen_compare)
+    s = sub.add_parser("videos", help="G5: the moving-shapes corpus (descriptions + seeds)")
+    s.add_argument("--out", default="data/vision/videos48k")
+    s.add_argument("--n", type=int, default=48000)
+    s.add_argument("--seed", type=int, default=0)
+    s.set_defaults(fn=cmd_videos)
+    s = sub.add_parser("video-read", help="G5: the judge on original clips (must be 100%%), or "
+                                          "on them through an autoencoder (--through)")
+    s.add_argument("--corpus", default="data/vision/videos48k")
+    s.add_argument("--n", type=int, default=500, help="last N clips (0 = all)")
+    s.add_argument("--through", default=None, help="an autoencoder: the ceiling for drawings")
+    s.add_argument("--device", default="cpu")
+    s.set_defaults(fn=cmd_video_read)
+    s = sub.add_parser("video-latents", help="G5: every clip's frames to the autoencoder's latent")
+    s.add_argument("coder", help="the autoencoder (a .pt or a run name)")
+    s.add_argument("--corpus", default="data/vision/videos48k")
+    s.add_argument("--out", default=None)
+    s.add_argument("--device", default="auto")
+    s.set_defaults(fn=cmd_video_latents)
+    s = sub.add_parser("video-report", help="G5: draw all 180 captions k times and judge every frame")
+    s.add_argument("checkpoint")
+    s.add_argument("--k", type=int, default=8)
+    s.add_argument("--guidance", type=float, default=1.0)
+    s.add_argument("--steps", type=int, default=None)
+    s.add_argument("--seed", type=int, default=0)
+    s.add_argument("--phrasing", default="canonical",
+                   help="canonical, video_of, that_move, watch, or going (never trained on)")
+    s.add_argument("--device", default="auto")
+    s.set_defaults(fn=cmd_video_report)
+    s = sub.add_parser("video-compare", help="G5: two video reports, paired clip by clip")
+    s.add_argument("a")
+    s.add_argument("b")
+    s.add_argument("--by-fact", action="store_true", help="two phrasings of the same facts")
+    s.set_defaults(fn=cmd_video_compare)
+    s = sub.add_parser("video-draw", help="G5: draw one sentence as clips (GIF + frame strip)")
+    s.add_argument("checkpoint")
+    s.add_argument("caption")
+    s.add_argument("--n", type=int, default=4)
+    s.add_argument("--guidance", type=float, default=1.0)
+    s.add_argument("--steps", type=int, default=None)
+    s.add_argument("--seed", type=int, default=0)
+    s.add_argument("--out", default=None)
+    s.add_argument("--device", default="auto")
+    s.set_defaults(fn=cmd_video_draw)
     args = ap.parse_args(argv)
     return args.fn(args)
 

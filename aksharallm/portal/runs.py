@@ -155,6 +155,8 @@ LAUNCHERS: dict[str, dict] = {
     # Larger photos: the same two at 128x128.
     "ae-coco128-gan": {"script": "scripts/audio.sh", "args": ["ae-coco128-gan"]},
     "flow-coco128-gan": {"script": "scripts/audio.sh", "args": ["flow-coco128-gan"]},
+    # G5: the same flow over eight frames at once (docs/26).
+    "flow-video-shapes": {"script": "scripts/audio.sh", "args": ["flow-video-shapes"]},
     # The speech recogniser (Phase 7, docs/23): same launcher, an `asr:` config.
     "asr-synth": {"script": "scripts/audio.sh", "args": ["asr-synth"]},
     "asr-libri100": {"script": "scripts/audio.sh", "args": ["asr-libri100"]},

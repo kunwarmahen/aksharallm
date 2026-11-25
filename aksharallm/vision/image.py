@@ -86,7 +86,7 @@ class ImageManifest:
 
 
 def manifest_kind(corpus: str | Path) -> str:
-    """"shapes", "scenes" or "coco" for a corpus folder, without parsing the manifest: `kind`
+    """"shapes", "scenes", "coco" or "videos" for a corpus folder, without parsing the manifest: `kind`
     is its last key, and a COCO manifest (590,000 captions) is ~100 MB of JSON."""
     m = Path(corpus) / "manifest.json"
     try:
@@ -95,7 +95,7 @@ def manifest_kind(corpus: str | Path) -> str:
             tail = f.read().decode(errors="ignore")
     except OSError:
         return "shapes"
-    return next((k for k in ("coco", "scenes") if f'"kind": "{k}"' in tail), "shapes")
+    return next((k for k in ("coco", "scenes", "videos") if f'"kind": "{k}"' in tail), "shapes")
 
 
 # ---------------------------------------------------------------------------------------

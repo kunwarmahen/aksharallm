@@ -101,7 +101,11 @@ def batch_of(ds, n: int, drop: float, rng, model=None) -> tuple[torch.Tensor, to
     its frozen text model; G1–G3's read the three word ids."""
     imgs, caps = ds.batch(n)
     if model is not None and getattr(model, "text_proj", None) is not None:
-        if getattr(ds.manifest, "kind", "shapes") == "coco":
+        if getattr(ds.manifest, "kind", "shapes") == "videos":
+            # G5: a clip is read in one of the video phrasings ("... that move left")
+            from .video import phrased as video_phrased
+            said = video_phrased([ds.manifest.facts[int(i)] for i in ds.last_picks], rng)
+        elif getattr(ds.manifest, "kind", "shapes") == "coco":
             # G4c: a photo is read with one of its own five captions, at random
             from .clip import text_of
             said = [text_of(ds.manifest.facts[int(i)], i=int(rng.integers(5)))
@@ -139,8 +143,8 @@ def evaluate(model, ds, device, batch_size, batches, amp) -> float:
         x, caps = rows(ds, idx)
         x1 = torch.from_numpy(x).to(device)
         if getattr(model, "text_proj", None) is not None:
-            coco = getattr(ds.manifest, "kind", "shapes") == "coco"
-            words = model.condition(caps if coco else phrased(caps, offset=b), device)
+            plain = getattr(ds.manifest, "kind", "shapes") in ("coco", "videos")
+            words = model.condition(caps if plain else phrased(caps, offset=b), device)
         else:
             words = torch.tensor([word_ids(c) for c in caps], device=device)
         with amp():
@@ -166,7 +170,20 @@ def main(argv=None) -> int:
     amp = ((lambda: torch.autocast("cuda", dtype=torch.bfloat16)) if device == "cuda"
            else nullcontext)
 
-    if fc.space == "latent":
+    from .video import is_video_corpus
+    if fc.space == "latent" and is_video_corpus(cfg.data.corpus):
+        # G5: clips of frames, each frame the autoencoder's latent
+        from .video import VideoLatentDataset
+        train_ds = VideoLatentDataset(cfg.data.latents, split="train", seed=cfg.train.seed)
+        val_ds = VideoLatentDataset(cfg.data.latents, split="val", seed=cfg.train.seed + 1)
+        meta = train_ds.meta
+        if Path(meta["tokenizer"]).resolve() != Path(fc.tokenizer).resolve():
+            raise SystemExit(f"{cfg.data.latents} was encoded by {meta['tokenizer']}, but the "
+                             f"config names {fc.tokenizer}: the latents and the decoder must be "
+                             "the same tokenizer's")
+        fc.frames, fc.channels, fc.image_size = meta["shape"][0], meta["shape"][1], meta["shape"][2]
+        fc.latent_mean, fc.latent_std = meta["mean"], meta["std"]
+    elif fc.space == "latent":
         # G3: the tokenizer's normalised latents. Their shape and statistics come from the
         # data, and are written into the config so every checkpoint carries them.
         from .latents import LatentDataset
@@ -200,13 +217,19 @@ def main(argv=None) -> int:
     print(f"=== {cfg.name} ===")
     print(f"model      {model.n_params() / 1e6:.2f}M params, d {fc.d_model} x {fc.n_layers} "
           f"layers, {fc.space}: {fc.channels}x{fc.image_size}x{fc.image_size} as "
-          f"{fc.grid}x{fc.grid} patches of {fc.patch}")
-    reads = (f"{fc.text_len} vectors from {fc.text} (frozen, any of {len(__import__('aksharallm.pictures.phrases', fromlist=['TRAIN']).TRAIN)} phrasings)"
+          f"{fc.grid}x{fc.grid} patches of {fc.patch}"
+          + (f", {fc.frames} frames in one sequence" if fc.frames > 1 else ""))
+    if fc.frames > 1:
+        from .video import TRAIN as said_in
+    else:
+        from .phrases import TRAIN as said_in
+    reads = (f"{fc.text_len} vectors from {fc.text} (frozen, any of {len(said_in)} phrasings)"
              if fc.text else "3 words")
-    print(f"sequence   time + {reads} + {fc.grid * fc.grid} patches, bidirectional; caption "
+    print(f"sequence   time + {reads} + {fc.frames * fc.grid * fc.grid} patches, bidirectional; caption "
           f"dropped {fc.cfg_drop:.0%} of the time (for guidance)")
     src = cfg.data.latents if fc.space == "latent" else cfg.data.corpus
-    print(f"corpus     {len(train_ds):,} train / {len(val_ds):,} val pictures ({src})")
+    what = "clips" if fc.frames > 1 else "pictures"
+    print(f"corpus     {len(train_ds):,} train / {len(val_ds):,} val {what} ({src})")
     print(f"device     {device}   (step 0 predicts zero velocity: loss ~ 1 + mean(x1^2))")
 
     opt = torch.optim.AdamW(model.parameters(), lr=cfg.optim.lr,
@@ -283,6 +306,23 @@ def main(argv=None) -> int:
         kind = manifest_kind(cfg.data.corpus)
         if kind == "coco":       # photos: no reader; `pictures coco-report` scores them
             return None
+        if kind == "videos":     # G5: every fact once per k, each frame read, plus the motion
+            from .video import all_facts as video_facts, caption_of as video_caption, judge_clips
+            vfacts = video_facts()
+            k = cfg.train.sample_k
+            clips = draw(model, [video_caption(f) for f in vfacts for _ in range(k)],
+                         guidance=cfg.train.sample_guidance, seed=0, device=device,
+                         tokenizer=tokenizer, batch=32)
+            r = judge_clips(vfacts, clips, k)
+            held = [v["all"] for v in r["held_out"].values() if v]
+            s = {"seen_all": r["seen"]["all"], "held_out_all": float(np.mean(held)),
+                 "motion": r["seen"]["motion"], "steady": r["seen"]["steady"],
+                 "guidance": cfg.train.sample_guidance}
+            print(f"           drawn at guidance {cfg.train.sample_guidance:g}: seen all "
+                  f"{s['seen_all'] * 100:.0f}% (motion {s['motion'] * 100:.0f}%, frames steady "
+                  f"{s['steady'] * 100:.0f}%)  |  held-out all {s['held_out_all'] * 100:.0f}%")
+            model.train()
+            return s
         facts = all_facts(kind)
         caps = [phrase(f, "canonical") for f in facts]
         k = cfg.train.sample_k
@@ -381,6 +421,10 @@ def main(argv=None) -> int:
     from ..vision.image import manifest_kind
     if manifest_kind(cfg.data.corpus) == "coco":
         print(f"    measure: python -m aksharallm.pictures coco-report {cfg.name} --clip clip-coco")
+        return 0
+    if manifest_kind(cfg.data.corpus) == "videos":
+        print(f"    measure: python -m aksharallm.pictures video-report {cfg.name} --guidance 3")
+        print(f"    draw:    python -m aksharallm.pictures video-draw {cfg.name} \"two red circles moving left\"")
         return 0
     print(f"    measure: python -m aksharallm.pictures gen-report {cfg.name} --guidance 3")
     print(f"    draw:    python -m aksharallm.pictures draw {cfg.name} \"two red circles\"")

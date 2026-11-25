@@ -38,7 +38,7 @@ from ..audio.ttsreports import finite
 from .jobs import CliJobs, JobError
 
 RESULTS = Path("logs/pictures")
-_NAME = re.compile(r"^(report|gen|clip|coco|recon)-[A-Za-z0-9_.-]+\.json$")
+_NAME = re.compile(r"^(report|gen|clip|coco|recon|video)-[A-Za-z0-9_.-]+\.json$")
 
 
 class PicturesError(RuntimeError):
@@ -89,7 +89,8 @@ class Pictures:
             kind = _corpus_kind(self.root / corpus) if corpus else "shapes"
             out.append({"rel": str(path.relative_to(self.root)), "step": blob.get("step"),
                         "corpus_kind": kind,
-                        "kind": ("G1" if stage == "picgen" else "G4" if pg.get("text")
+                        "kind": ("G1" if stage == "picgen" else
+                                 "G5" if int(pg.get("frames") or 1) > 1 else "G4" if pg.get("text")
                                  else "G3" if pg.get("space") == "latent" else "G2"),
                         "books": pg.get("books"), "tokenizer": pg.get("tokenizer"),
                         "best_val": blob.get("best_val"), "mtime": path.stat().st_mtime})
@@ -192,6 +193,28 @@ class Pictures:
                 continue
         return out
 
+    def video_reports(self) -> list[dict]:
+        """G5 reports (`video-*`): every caption drawn k times, every frame read back."""
+        out = []
+        for p in sorted((self.root / RESULTS).glob("video-*.json"),
+                        key=lambda p: p.stat().st_mtime, reverse=True):
+            try:
+                d = json.loads(p.read_text())
+                held = {k: (v or {}).get("all") for k, v in (d.get("held_out") or {}).items()}
+                out.append({"name": p.name, "run": d.get("run"), "step": d.get("step"),
+                            "k": d.get("k"), "guidance": d.get("guidance"),
+                            "phrasing": d.get("phrasing"), "seen_all": d["seen"]["all"],
+                            "motion": d["seen"]["motion"], "steady": d["seen"]["steady"],
+                            "held_out": held})
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+        return out
+
+    def video_corpus(self) -> dict:
+        m = self.root / "data/vision/videos48k/manifest.json"
+        lat = self.root / "data/pictures/latents-ae-shapes-videos48k/latents.npy"
+        return {"ready": m.is_file(), "latents": lat.is_file()}
+
     def reports(self) -> list[dict]:
         folder = self.root / RESULTS
         out = []
@@ -227,6 +250,8 @@ class Pictures:
                        "generators": self.generators(), "gen_reports": self.gen_reports(),
                        "clips": self.clips(), "clip_reports": self.clip_reports(),
                        "coco_reports": self.coco_reports(),
+                       "video_reports": self.video_reports(),
+                       "videos": self.video_corpus(),
                        "photo_coders": self.photo_coders(),
                        "coco": {"train": (self.root / "data/vision/coco64/manifest.json").is_file(),
                                 "val": (self.root / "data/vision/coco64-val/manifest.json").is_file()},
@@ -249,15 +274,18 @@ class Pictures:
         pics = []
         for rel in d.get("gallery") or []:
             p = (base / rel).resolve()
-            if base not in p.parents or p.suffix != ".png" or not p.is_file():
+            if base not in p.parents or p.suffix not in (".png", ".gif") or not p.is_file():
                 continue
-            pics.append("data:image/png;base64," + base64.b64encode(p.read_bytes()).decode())
+            mime = "image/gif" if p.suffix == ".gif" else "image/png"
+            pics.append(f"data:{mime};base64," + base64.b64encode(p.read_bytes()).decode())
         d["gallery_png"] = pics
         return finite(d)
 
     def compare(self, a: str, b: str) -> dict:
         from ..pictures.measure import compare
         x, y = self._load(a), self._load(b)
+        if a.startswith("video-") or b.startswith("video-"):
+            return self._video_compare(a, b, x, y)
         if a.startswith("gen-") or b.startswith("gen-"):
             return self._gen_compare(a, b, x, y)
         out = {"a": a, "b": b, "rows": []}
@@ -270,6 +298,70 @@ class Pictures:
             raise PicturesError(str(e)) from e
         out["command"] = f"python -m aksharallm.pictures compare {RESULTS}/{a} {RESULTS}/{b}"
         return finite(out)
+
+    def _video_compare(self, a: str, b: str, x: dict, y: dict) -> dict:
+        from ..pictures.video import compare
+        if not (a.startswith("video-") and b.startswith("video-")):
+            raise PicturesError("pair two video reports")
+        try:
+            parts = compare(x, y, by_fact=x.get("phrasing") != y.get("phrasing"))
+        except ValueError as e:
+            raise PicturesError(str(e)) from e
+        flag = " --by-fact" if x.get("phrasing") != y.get("phrasing") else ""
+        return finite({"a": a, "b": b,
+                       "rows": [{"set": "seen captions" if k == "seen" else f"held out: {k}", **v}
+                                for k, v in parts.items()],
+                       "command": f"python -m aksharallm.pictures video-compare "
+                                  f"{RESULTS}/{a} {RESULTS}/{b}{flag}"})
+
+    def video_draw(self, spec: dict) -> dict:
+        """G5: draw one sentence as clips, inline on the CPU, each judged frame by frame.
+        Returned as looping GIFs. The model stays loaded between calls."""
+        import io
+
+        from PIL import Image
+
+        from ..pictures.__main__ import _video_fact
+        from ..pictures.flow import draw, load_flow
+        from ..pictures.train import load_coder
+        from ..pictures.video import held_out, judge_clip
+        rel = str(spec.get("checkpoint") or "")
+        if rel not in {g["rel"] for g in self.generators() if g["kind"] == "G5"}:
+            raise PicturesError(f"not a video model (G5): {rel!r}")
+        caption = " ".join(str(spec.get("caption") or "").lower().split())
+        if not caption or len(caption) > 120:
+            raise PicturesError("write a sentence of up to 120 characters")
+        n = int(spec.get("n") or 4)
+        guidance = float(spec.get("guidance") if spec.get("guidance") is not None else 1.0)
+        seed = int(spec.get("seed") or 0)
+        if not 1 <= n <= 8 or not 0 <= guidance <= 10:
+            raise PicturesError("clips 1–8, guidance 0–10")
+        cache = getattr(self, "_g5", None)
+        if not cache or cache[0] != rel:
+            model, fc, blob = load_flow(self.root / rel, "cpu", self.root)
+            coder, _ = load_coder(self.root / fc.tokenizer, "cpu")
+            self._g5 = cache = (rel, model, coder, blob)
+        _, model, coder, blob = cache
+        clips = draw(model, [caption] * n, guidance=guidance, seed=seed, device="cpu",
+                     tokenizer=coder)
+        want = _video_fact(caption)
+        out = []
+        for c in clips:
+            buf = io.BytesIO()
+            frames = [Image.fromarray(f.repeat(3, 0).repeat(3, 1)) for f in c]
+            frames[0].save(buf, format="GIF", save_all=True, append_images=frames[1:],
+                           duration=150, loop=0)
+            v = judge_clip(c, want) if want else None
+            out.append({"gif": "data:image/gif;base64," + base64.b64encode(buf.getvalue()).decode(),
+                        "ok": None if v is None else bool(v["all"]),
+                        "motion": (v or {}).get("read_motion"),
+                        "steady": None if v is None else v["steady"]})
+        g = f"{guidance:g}"
+        return finite({"caption": caption, "step": blob.get("step"), "clips": out,
+                       "agree": sum(bool(x["ok"]) for x in out) if want else None,
+                       "judged_as": want, "held_out": bool(want) and held_out(want) is not None,
+                       "command": f'python -m aksharallm.pictures video-draw {rel} "{caption}" '
+                                  f"--n {n} --guidance {g} --seed {seed}"})
 
     def _gen_compare(self, a: str, b: str, x: dict, y: dict) -> dict:
         from ..pictures.score import compare
@@ -296,8 +388,8 @@ class Pictures:
         from ..pictures.reader import judge
         from ..pictures.scenes import held_out
         rel = str(spec.get("checkpoint") or "")
-        if rel not in {g["rel"] for g in self.generators()}:
-            raise PicturesError(f"not a drawing model (G1 or G2): {rel!r}")
+        if rel not in {g["rel"] for g in self.generators() if g["kind"] != "G5"}:
+            raise PicturesError(f"not a drawing model for still pictures (G1-G4): {rel!r}")
         caption = " ".join(str(spec.get("caption") or "").lower().split())
         kind = next((g["kind"] for g in self.generators() if g["rel"] == rel), "G1")
         if kind == "G4":
@@ -350,8 +442,8 @@ class Pictures:
         kind = spec.get("kind")
         if kind == "gen-report":
             rel = str(spec.get("checkpoint") or "")
-            if rel not in {g["rel"] for g in self.generators()}:
-                raise JobError(f"not a drawing model (G1 or G2): {rel!r}")
+            if rel not in {g["rel"] for g in self.generators() if g["kind"] != "G5"}:
+                raise JobError(f"not a drawing model for still pictures (G1-G4): {rel!r}")
             k = int(spec.get("k") or 8)
             guidance = float(spec.get("guidance") if spec.get("guidance") is not None else 3.0)
             if not 1 <= k <= 32 or not 0 <= guidance <= 10:
@@ -411,6 +503,33 @@ class Pictures:
                 raise JobError(f"not a contrastive model checkpoint: {rel!r}")
             return self.jobs.start(["clip-calibrate", rel, "--device", "cpu"],
                                    f"measure the none-fits floor of {rel} on clean originals")
+        if kind == "video-report":
+            rel = str(spec.get("checkpoint") or "")
+            if rel not in {g["rel"] for g in self.generators() if g["kind"] == "G5"}:
+                raise JobError(f"not a video model (G5): {rel!r}")
+            from ..pictures.video import HELD_OUT_PHRASINGS, TRAIN
+            k = int(spec.get("k") or 4)
+            guidance = float(spec.get("guidance") if spec.get("guidance") is not None else 1.0)
+            phrasing = str(spec.get("phrasing") or "canonical")
+            if not 1 <= k <= 32 or not 0 <= guidance <= 10:
+                raise JobError("clips per caption 1–32, guidance 0–10")
+            if phrasing not in {*TRAIN, *HELD_OUT_PHRASINGS}:
+                raise JobError(f"no phrasing {phrasing!r}")
+            return self.jobs.start(["video-report", rel, "--k", str(k), "--guidance", f"{guidance:g}",
+                                    "--phrasing", phrasing, "--device", "cpu"],
+                                   f"G5 report on {rel}, {k} clips per caption, guidance {guidance:g}"
+                                   + ("" if phrasing == "canonical" else f", phrased '{phrasing}'"))
+        if kind == "videos":
+            return self.jobs.start(["videos"], "write the moving-shapes corpus (seconds)")
+        if kind == "video-read":
+            through = str(spec.get("through") or "")
+            argv = ["video-read", "--n", "500"]
+            if through:
+                if through not in {c["rel"] for c in self.coders()}:
+                    raise JobError(f"not a picture coder: {through!r}")
+                argv += ["--through", through]
+            return self.jobs.start(argv, "the reader on 500 original clips (must be 100%)"
+                                   + (f", through {through}" if through else ""))
         if kind == "scenes":
             return self.jobs.start(["scenes"], "render the scenes corpus (size and place, ~20 s)")
         if kind == "codes":

@@ -205,6 +205,18 @@ CORPUS=$(echo "$CORPORA" | head -1)
 # combination is scored on every sample, so both are made here if missing (seconds).
 picture_corpus() {
     local c=$1
+    if [ "$c" = "data/vision/videos48k" ] || grep -qs '"kind": "videos"' "$c/manifest.json"; then
+        # G5: a video corpus is descriptions + seeds (pixels rendered on demand)
+        if [ ! -s "$c/manifest.json" ]; then
+            echo "    $c is missing. Writing 48,000 clip descriptions (seconds)..."
+            $PY -m aksharallm.pictures videos --out "$c" || exit 1
+        fi
+        local got; got=$($PY -m aksharallm.pictures video-read --corpus "$c" --n 500) || exit 1
+        echo "$got" | sed 's/^/    /' | grep -E "clips|all"
+        echo "$got" | grep -q "all     100.00%" \
+            || { echo "    the reader is not exact on the clips -- every score would be wrong" >&2; exit 1; }
+        return 0
+    fi
     if [ ! -s "$c/images.bin" ]; then
         if [ "$c" = "data/vision/shapes" ]; then
             echo "    $c is missing. Rendering the shapes corpus (~10 s)..."
@@ -273,8 +285,13 @@ EOF
         if [ "$SPACE" = latent ]; then
             [ -s "$TOK" ] || { echo "    ERROR: the tokenizer $TOK does not exist" >&2; exit 1; }
             if [ ! -s "$LAT/latents.npy" ]; then
-                echo "    $LAT is missing. Encoding the corpus to latents with $TOK (CPU, ~5 min)..."
-                CUDA_VISIBLE_DEVICES= $PY -m aksharallm.pictures latents "$TOK" --corpus "$CORPUS" --out "$LAT" || exit 1
+                if grep -qs '"kind": "videos"' "$CORPUS/manifest.json"; then
+                    echo "    $LAT is missing. Encoding every clip's frames with $TOK (CPU, ~20 min)..."
+                    CUDA_VISIBLE_DEVICES= $PY -m aksharallm.pictures video-latents "$TOK" --corpus "$CORPUS" --out "$LAT" --device cpu || exit 1
+                else
+                    echo "    $LAT is missing. Encoding the corpus to latents with $TOK (CPU, ~5 min)..."
+                    CUDA_VISIBLE_DEVICES= $PY -m aksharallm.pictures latents "$TOK" --corpus "$CORPUS" --out "$LAT" || exit 1
+                fi
             fi
             echo "    latents: $LAT ($(du -h "$LAT/latents.npy" | cut -f1))"
         fi
@@ -424,6 +441,9 @@ elif [ "$KIND" = picture ]; then
     echo "    measure: $PY -m aksharallm.pictures report $(basename "$RUN_DIR")"
 elif [ "$KIND" = clip ]; then
     echo "    measure: $PY -m aksharallm.pictures clip-report $(basename "$RUN_DIR")"
+elif [ "$KIND" = flow ] && grep -qs '"kind": "videos"' "$CORPUS/manifest.json"; then
+    echo "    measure: $PY -m aksharallm.pictures video-report $(basename "$RUN_DIR") --guidance 1"
+    echo "    draw:    $PY -m aksharallm.pictures video-draw $(basename "$RUN_DIR") \"two red circles moving left\""
 elif [ "$KIND" = picgen ] || [ "$KIND" = flow ]; then
     echo "    measure: $PY -m aksharallm.pictures gen-report $(basename "$RUN_DIR") --guidance 3"
     echo "    draw:    $PY -m aksharallm.pictures draw $(basename "$RUN_DIR") \"two red circles\""

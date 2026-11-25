@@ -37,6 +37,14 @@ Guidance is the same line as G1's, applied to velocities instead of logits:
 result to the tokenizer's decoder (`latents.py`). Nothing else changes, which is the point:
 latent diffusion is pixel diffusion in a smaller space.
 
+**G5 (video) is this file a third time**, with `frames: 8`: the model draws `(frames, C, h, w)`
+at once, every frame's patches in one sequence (8 x 64 = 512 tokens), so attention runs across
+space AND time, as in Sora and Veo's space-time transformers. The only new parameter is a frame
+embedding added to each frame's patches. RoPE already gives every token its place in the
+flattened sequence, which a trained model could in principle decode into frame and cell, but
+the frame embedding says which frame outright, as the row and column embeddings say where
+(`tests/test_video.py`). The decoder paints each frame separately (`video.py`).
+
 Read with: docs/26-pictures.md -- the chapter this implements; it ends with the order to read
 these files in.
 """
@@ -96,6 +104,9 @@ class FlowConfig:
     #: captions' vectors it keeps (0 = all)
     text_device: str = "cpu"
     text_cache: int = 0
+    #: G5: frames in a clip (1 = a still picture, as G2-G4). Every frame's patches go in one
+    #: sequence, with a frame embedding.
+    frames: int = 1
 
     @property
     def grid(self) -> int:
@@ -136,7 +147,7 @@ class FlowModel(nn.Module):
         self.fc = fc
         d = fc.d_model
         self.n_cap = fc.text_len if fc.text else CAPTION_LEN
-        n_tokens = 1 + self.n_cap + fc.grid * fc.grid
+        n_tokens = 1 + self.n_cap + fc.frames * fc.grid * fc.grid
         self.cfg = ModelConfig(vocab_size=1, d_model=d, n_layers=fc.n_layers,
                                n_heads=fc.n_heads, dropout=fc.dropout, causal=False, embeds_only=True,
                                max_seq_len=n_tokens)
@@ -150,6 +161,11 @@ class FlowModel(nn.Module):
         # not a submodule (it is frozen and never saved here): `attach_text` hands it over.
         self.text_proj = nn.Linear(fc.text_dim, d) if fc.text else None
         self._text = []
+        # G5: which frame a patch belongs to. Only built for clips, so every still checkpoint
+        # loads exactly as before.
+        self.frame_emb = nn.Embedding(fc.frames, d) if fc.frames > 1 else None
+        if self.frame_emb is not None:
+            nn.init.normal_(self.frame_emb.weight, std=0.02)
         self.time_mlp = nn.Sequential(nn.Linear(d, d), nn.SiLU(), nn.Linear(d, d))
         self.out = nn.Linear(d, fc.patch_dim)
         for e in (self.row_emb, self.col_emb, self.word_emb, self.slot_emb):
@@ -162,7 +178,17 @@ class FlowModel(nn.Module):
         g = torch.arange(fc.grid, device=x_t.device)
         pos = (self.row_emb(g)[:, None] + self.col_emb(g)[None]).reshape(fc.grid * fc.grid, -1)
         te = self.time_mlp(time_features(t, fc.d_model))                    # (B, d)
-        patches = self.patch_in(patchify(x_t, fc.patch)) + pos[None] + te[:, None]
+        clip = x_t.dim() == 5                                                # (B, T, C, H, W)
+        if clip:
+            B, T = x_t.shape[:2]
+            x_t = x_t.reshape(B * T, *x_t.shape[2:])
+            n = fc.grid * fc.grid
+            patches = self.patch_in(patchify(x_t, fc.patch)).reshape(B, T, n, -1)
+            frame = self.frame_emb(torch.arange(T, device=patches.device))
+            patches = (patches + pos[None, None] + frame[None, :, None]).reshape(B, T * n, -1)
+            patches = patches + te[:, None]
+        else:
+            patches = self.patch_in(patchify(x_t, fc.patch)) + pos[None] + te[:, None]
         if self.text_proj is not None:      # (B, text_len, text_dim) vectors from text.py
             cap = self.text_proj(words.to(patches.dtype)) + self.slot_emb.weight[None]
         else:                               # (B, 3) word ids
@@ -170,6 +196,10 @@ class FlowModel(nn.Module):
         seq = torch.cat([te[:, None], cap, patches], dim=1)
         h, _ = self.lm(None, inputs_embeds=seq, return_hidden=True)
         v = self.out(h[:, 1 + self.n_cap:])
+        if clip:
+            v = unpatchify(v.reshape(B * T, fc.grid * fc.grid, -1), fc.patch, fc.image_size,
+                           fc.channels)
+            return v.reshape(B, T, *v.shape[1:])
         return unpatchify(v, fc.patch, fc.image_size, fc.channels)
 
     def attach_text(self, encoder) -> None:
@@ -205,7 +235,7 @@ def flow_loss(model: FlowModel, x1: torch.Tensor, words: torch.Tensor,
     B = x1.shape[0]
     x0 = torch.randn(x1.shape, generator=gen).to(x1.device, x1.dtype)
     t = sample_t(B, gen, x1.device)
-    tt = t[:, None, None, None]
+    tt = t.view(B, *([1] * (x1.dim() - 1)))            # a picture (4-D) or a clip (5-D)
     x_t = (1 - tt) * x0 + tt * x1
     v = model(x_t, t, words)
     return ((v.float() - (x1 - x0).float()) ** 2).mean()
@@ -222,7 +252,10 @@ def sample(model, captions: list[str], *, steps: int | None = None, guidance: fl
     words = (model.condition(captions, device) if hasattr(model, "condition") else
              torch.tensor([word_ids(c) for c in captions], dtype=torch.long, device=device))
     gen = torch.Generator(device="cpu").manual_seed(seed)
-    x = torch.randn((B, fc.channels, fc.image_size, fc.image_size), generator=gen).to(device)
+    shape = (B, fc.channels, fc.image_size, fc.image_size)
+    if fc.frames > 1:
+        shape = (B, fc.frames) + shape[1:]
+    x = torch.randn(shape, generator=gen).to(device)
     guide = guidance != 1.0
     null = (model.null_condition(words) if hasattr(model, "null_condition")
             else torch.full_like(words, NULL))
@@ -243,7 +276,7 @@ def sample(model, captions: list[str], *, steps: int | None = None, guidance: fl
 def draw(model, captions: list[str], *, guidance: float = 1.0, steps: int | None = None,
          seed: int = 0, device: str = "cpu", batch: int = 64, tokenizer=None,
          snap: bool | None = None) -> np.ndarray:
-    """Captions -> `(B, 64, 64, 3)` uint8 pictures. A G3 model (`space: latent`) draws a
+    """Captions -> `(B, 64, 64, 3)` uint8 pictures (`(B, T, 64, 64, 3)` clips for G5). A G3 model (`space: latent`) draws a
     normalised latent, which is mapped back with the saved statistics and decoded by
     `tokenizer`'s decoder (the tokenizer that wrote the latents)."""
     from ..vision.image import from_tensor
@@ -260,7 +293,13 @@ def draw(model, captions: list[str], *, guidance: float = 1.0, steps: int | None
                 raise ValueError("a latent (G3) model needs its tokenizer and saved statistics "
                                  "to turn a drawing into pixels")
             m, s = stats_tensors(fc.latent_mean, fc.latent_std, device)
-            x = decode_latent(tokenizer, denormalise(x, m, s), snap=snap).float().clamp(-1, 1)
+            if x.dim() == 5:      # G5: every frame through the decoder on its own
+                B, T = x.shape[:2]
+                frames = denormalise(x.reshape(B * T, *x.shape[2:]), m, s)
+                x = decode_latent(tokenizer, frames, snap=snap).float().clamp(-1, 1)
+                x = x.reshape(B, T, *x.shape[1:])
+            else:
+                x = decode_latent(tokenizer, denormalise(x, m, s), snap=snap).float().clamp(-1, 1)
         out.append(from_tensor(x.cpu().numpy()))
     return np.concatenate(out)
 

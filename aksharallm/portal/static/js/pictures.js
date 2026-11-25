@@ -3,7 +3,9 @@
  * (docs/26). G1: draw from a caption (inline, CPU), G1 reports with their per-caption
  * gallery (held-out captions first), and a paired comparison of two G1 reports. G4b: our own
  * contrastive model beside the reader (clip reports, and the own_clip block of a G1 report),
- * and the scenes corpus, whose captions also say size and place.
+ * and the scenes corpus, whose captions also say size and place. G5: video reports (every
+ * frame read back, plus the motion), their looping GIFs, a paired comparison, and Draw for a
+ * video model.
  *
  * The reader's row on the originals comes first in the table: it is the positive control,
  * and a report where it is not 100% means every number under it is wrong.
@@ -238,6 +240,90 @@ async function showCocoReport(name) {
     + (r.captions || []).slice(0, 16).map((c, i) => `${i + 1}. ${escHtml(c)}`).join(' · ') + '</figcaption></figure>').join('');
 }
 
+const VIDEO_ATTRS = ['count', 'colour', 'shape', 'motion', 'all', 'steady'];
+
+async function showVideoReport(name) {
+  if (!name) {
+    $('#pc-video-table').innerHTML = '<tbody><tr><td>no video report yet — train '
+      + '<code>flow-video-shapes</code>, then Make a video report below</td></tr></tbody>';
+    $('#pc-video-note').textContent = '';
+    $('#pc-video-gallery').innerHTML = '';
+    return;
+  }
+  const r = await api(`/api/pictures/report?name=${encodeURIComponent(name)}`);
+  const rows = [['seen captions', r.seen], ...Object.entries(r.held_out || {}).map(([k, v]) => [`held out: ${k}`, v])];
+  $('#pc-video-table').innerHTML = '<thead><tr><th></th><th>clips</th>'
+    + VIDEO_ATTRS.map((a) => `<th>${a}</th>`).join('') + '</tr></thead><tbody>'
+    + rows.filter(([, g]) => g).map(([label, g]) => `<tr><td>${escHtml(label)}</td><td>${fmt.int(g.n)}</td>`
+      + VIDEO_ATTRS.map((a) => `<td>${pct(g[a])}</td>`).join('') + '</tr>').join('') + '</tbody>';
+  const worst = (r.per_caption || []).filter((p) => p.held_out).sort((a, b) => a.all - b.all).slice(0, 4);
+  $('#pc-video-note').innerHTML = `step ${fmt.int(r.step)}, ${r.k} clips per caption, guidance `
+    + `${r.guidance}, phrasing <code>${escHtml(r.phrasing || 'canonical')}</code>. Weakest held-out: `
+    + worst.map((p) => `${escHtml(p.caption)} ${pct(p.all)}`).join(' · ');
+  const labels = ['one clip per seen caption (a spread of 48)', 'every held-out caption', 'held-out clips, frame by frame'];
+  $('#pc-video-gallery').innerHTML = (r.gallery_png || []).map((src, i) => `<figure><img src="${src}" `
+    + `loading="lazy" alt="${escHtml(labels[i] || '')}"><figcaption>${escHtml(labels[i] || '')}</figcaption></figure>`).join('');
+}
+
+async function videoDraw() {
+  const btn = $('#pc-video-draw');
+  btn.disabled = true;
+  $('#pc-video-draw-note').textContent = 'drawing on the CPU…';
+  try {
+    const r = await post('/api/pictures/video-draw', {
+      checkpoint: $('#pc-video-gen').value, caption: $('#pc-video-text').value,
+      guidance: Number($('#pc-video-g').value), n: Number($('#pc-video-n').value) || 4,
+    });
+    $('#pc-video-drawn').innerHTML = r.clips.map((c) => `<figure><img src="${c.gif}" alt="a drawn clip">`
+      + `<figcaption>${c.ok == null ? '' : (c.ok ? 'ok' : 'wrong')}`
+      + `${c.motion ? ` · moved ${escHtml(c.motion)}, ${pct(c.steady)} of frames right` : ''}</figcaption></figure>`).join('');
+    $('#pc-video-draw-note').innerHTML = r.judged_as
+      ? `the reader agrees on ${r.agree} of ${r.clips.length}` + (r.held_out ? ' — a <strong>held-out</strong> combination' : '')
+      : 'no count, colour, shape and motion found in the sentence: shown, not judged';
+    $('#pc-video-draw-cmd').hidden = false;
+    $('#pc-video-draw-cmd').textContent = r.command;
+  } catch (e) { flash(e.message, 'error'); $('#pc-video-draw-note').textContent = ''; }
+  btn.disabled = false;
+}
+
+async function videoCompare() {
+  try {
+    const res = await post('/api/pictures/compare', { a: $('#pc-va').value, b: $('#pc-vb').value });
+    $('#pc-vcmp').innerHTML = '<thead><tr><th>clips</th><th>n</th><th>a: all</th><th>b: all</th>'
+      + '<th>b right, a wrong</th><th>a right, b wrong</th><th>p</th></tr></thead><tbody>'
+      + res.rows.map((r) => `<tr><td>${escHtml(r.set)}</td><td>${fmt.int(r.n)}</td><td>${pct(r.a)}</td>`
+        + `<td>${pct(r.b)}</td><td>${r.b_only}</td><td>${r.a_only}</td>`
+        + `<td>${r.p == null ? '–' : fmt.num(r.p, 3)}</td></tr>`).join('') + '</tbody>';
+    $('#pc-vcmp-cmd').hidden = false;
+    $('#pc-vcmp-cmd').textContent = res.command;
+  } catch (e) { flash(e.message, 'error'); }
+}
+
+function loadVideo(res) {
+  const reps = res.video_reports || [];
+  const opts = reps.map((r) => `<option value="${escHtml(r.name)}">${escHtml(r.name)} — seen `
+    + `${pct(r.seen_all)}</option>`).join('');
+  for (const id of ['#pc-video-report', '#pc-va', '#pc-vb']) {
+    const keep = $(id).value;
+    $(id).innerHTML = opts;
+    if (keep && reps.some((r) => r.name === keep)) $(id).value = keep;
+  }
+  if (!$('#pc-vb').value && reps[1]) $('#pc-vb').value = reps[1].name;
+  $('#pc-vcompare').disabled = reps.length < 2;
+  const vids = (res.generators || []).filter((g) => g.kind === 'G5');
+  const keepG = $('#pc-video-gen').value;
+  $('#pc-video-gen').innerHTML = vids.map((g) => `<option value="${escHtml(g.rel)}">${escHtml(g.rel)} — step ${fmt.int(g.step)}</option>`).join('');
+  if (keepG && vids.some((g) => g.rel === keepG)) $('#pc-video-gen').value = keepG;
+  $('#pc-video-draw').disabled = !vids.length;
+  $('#pc-video-run').disabled = !vids.length;
+  const v = res.videos || {};
+  $('#pc-video-data').textContent = !v.ready
+    ? 'The corpus is not written yet: Write the corpus (seconds).'
+    : v.latents ? 'data/vision/videos48k and its latents are ready.'
+      : 'data/vision/videos48k is written; its latents are made when the run starts (~20 min on the CPU).';
+  return showVideoReport($('#pc-video-report').value || null);
+}
+
 async function load() {
   const res = await api('/api/pictures');
   pc.reports = res.reports || [];
@@ -262,7 +348,7 @@ async function load() {
   genOptions($('#pc-gb'), $('#pc-gb').value || (pc.genReports[1] || {}).name);
   await showGenReport($('#pc-gen-report').value || null);
   $('#pc-gcompare').disabled = pc.genReports.length < 2;
-  const gens = res.generators || [];
+  const gens = (res.generators || []).filter((g) => g.kind !== 'G5');   // G5 has its own panel
   pc.gens = gens;
   const genOpts = gens.map((g) => `<option value="${escHtml(g.rel)}">${escHtml(g.kind || 'G1')} · `
     + `${escHtml(g.rel)} — step ${fmt.int(g.step)}</option>`).join('');
@@ -322,6 +408,7 @@ async function load() {
   $('#pc-coco-data').textContent = cd.train && cd.val
     ? 'data/vision/coco64 and coco64-val are packed.'
     : 'COCO is not packed yet: python -m aksharallm.pictures coco (after downloading the three archives into data/coco/raw/).';
+  await loadVideo(res);
   pc.job.render(res.jobs);
   if (res.jobs && res.jobs.running) pc.job.poll();
 }
@@ -378,6 +465,16 @@ registerTab('pictures', {
     $('#pc-gen').onchange = syncDrawInputs;
     $('#pc-gen-report').onchange = (e) => showGenReport(e.target.value);
     $('#pc-gcompare').onclick = genCompare;
+    $('#pc-video-report').onchange = (e) => showVideoReport(e.target.value);
+    $('#pc-video-draw').onclick = videoDraw;
+    $('#pc-vcompare').onclick = videoCompare;
+    $('#pc-video-run').onclick = () => pc.job.start({
+      kind: 'video-report', checkpoint: $('#pc-video-gen').value,
+      k: Number($('#pc-video-k').value) || 4, guidance: Number($('#pc-video-g').value),
+      phrasing: $('#pc-video-phrasing').value,
+    });
+    $('#pc-videos').onclick = () => pc.job.start({ kind: 'videos' });
+    $('#pc-video-read').onclick = () => pc.job.start({ kind: 'video-read' });
     await load().catch((e) => flash(`pictures: ${e.message}`, 'error'));
   },
   leave() { if (pc.job) pc.job.stop(); },
