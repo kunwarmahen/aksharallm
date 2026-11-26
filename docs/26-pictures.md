@@ -18,10 +18,11 @@ circles" and writes those integers. The rest of the chapter goes the way real im
 | G4c | real COCO photos from people's captions | own caption in the top 5 of 1,000: 18% (g1) / 60% (g3), real photos 34%, chance 0.5% | [G4c](#g4c-real-photos-built-2026-11-23) |
 | G4c, sharper | a patch discriminator beside the photo autoencoder's pixel loss | drawings keep 68% of real fine detail (was 47%); top 5 at g1 22% (p 0.005) | [Sharper photos](#sharper-photos-built-2026-11-23) |
 | G4c, larger | the same recipe at 128×128, same compression and token count | autoencoder top 5 31% (was 26%); drawings sharper but top 5 at g1 18% vs 22% (p 0.025) | [Larger photos](#larger-photos-built-2026-11-24) |
+| G5 | eight frames at once: shapes that move as the caption says | every frame right and moved the right way: 86% seen, 87% on circles moving up (never trained), motion 98–100% | [G5](#g5-moving-pictures-2026-11-25) |
 
-Lessons 29–36 break one piece each: the judge, guidance, the velocity, the latent's scale, a
-held-out phrasing, the contrastive targets, the side the padding goes on, and the sign of the
-adversary.
+Lessons 29–37 break one piece each: the judge, guidance, the velocity, the latent's scale, a
+held-out phrasing, the contrastive targets, the side the padding goes on, the sign of the
+adversary, and which way is up in a picture.
 
 ```mermaid
 flowchart LR
@@ -30,7 +31,7 @@ flowchart LR
     G2["G2 flow matching<br/>in pixels (built)"] --> G3
     G1 --> G4["G4 text to image<br/>(G4a-c built,<br/>sharper photos)"]
     G3 --> G4
-    G4 --> G5["G5 short videos<br/>of moving shapes"]
+    G4 --> G5["G5 short videos<br/>of moving shapes (built)"]
 ```
 
 It is the audio codec of [chapter 21](21-audio.md) turned sideways: strided convolutions
@@ -1107,6 +1108,112 @@ compute. Holding the model fixed answered the question it was meant to answer ("
 picture help this drawer?", no) and points at the next one: 256 tokens (patch 1) or a bigger
 transformer at 128 px, which is a compute question, not a recipe one.
 
+## G5: moving pictures (2026-11-25)
+
+Everything above draws one still picture. A video is several pictures that have to agree with
+each other: "two red circles moving left" is two red circles in **every** frame, the **same**
+two, a few pixels further left each time. Those three demands (each frame right, the frames
+consistent, the change between them the asked one) are what text-to-video adds to
+text-to-image, and on synthetic shapes every one of them can be checked exactly.
+
+**The corpus** (`pictures/video.py`, `pictures videos`) is 48,000 clips of 8 frames at 64×64:
+1–3 shapes, 5 colours, 3 shapes, and a motion (left, right, up or down, 3 pixels a frame, 21
+pixels over the clip). The shapes move together, start where the whole path stays inside the
+frame, and never touch. A clip is stored as its description and a seed and rendered again
+whenever its pixels are needed: 4.7 GB of pixels would describe what `render_clip` makes in a
+millisecond. 180 facts in all; two combinations never appear in training:
+
+* **purple triangles**, the held-out combination of every still step, now moving;
+* **circles moving up**: circles move every other way in training, and squares and triangles
+  move up, so the model has to put a shape and a motion together that it has never seen
+  together. This is the new question.
+
+**The judge** is the still-picture reader on every frame, plus one rule for motion: the centre
+of all the shapes' pixels, first frame against last, has to move the right way by at least half
+the 21 pixels (`MIN_TRAVEL`). A clip says its caption only if all eight frames read the right
+count, colour and shape *and* the motion is right, so a clip that flickers, drops a shape for
+one frame or stands still fails, however good its best frame is. **Steady** is the share of
+frames that read right, which shows that kind of failure before it shows in "all". The positive
+control: the reader is right on every original (3,600 checked in the tests, 500 before each
+run), and on the same clips passed through `ae-shapes` and back, so 100% is reachable for a
+drawing in its latent.
+
+**The model is G4a's, drawing eight frames at once.** Each frame becomes `ae-shapes`'s 8×8×8
+latent (every frame encoded on its own, normalised per channel over the training clips), so a
+clip is 8 × 64 = **512 tokens**, all in one bidirectional sequence with the time token and the
+caption read by frozen `tiny`. Attention runs across space and time together, which is how Sora
+and Veo's space-time transformers work. One parameter is new: a **frame embedding** added to
+every patch of a frame, beside the row and column embeddings. RoPE already gives every token a
+place in the flattened sequence, but the frame embedding says which frame outright. The decoder
+paints each frame separately. `FlowConfig.frames` (default 1) is the only switch, and a still
+model builds no frame embedding, so every earlier checkpoint loads unchanged.
+
+```mermaid
+flowchart LR
+    C["caption: two red circles<br/>moving left"] --> T["frozen tiny:<br/>12 vectors"]
+    N["noise: 8 frames<br/>x 8x8x8"] --> P["512 tokens<br/>+ row, column, frame"]
+    T --> F["flow transformer,<br/>bidirectional over<br/>space and time"]
+    P --> F
+    F -->|"50 Euler steps"| L["8 latents"]
+    L --> D["ae-shapes decoder,<br/>frame by frame"]
+    D --> J["reader on every frame<br/>+ the centre's motion"]
+```
+
+```bash
+python -m aksharallm.pictures videos                       # data/vision/videos48k (seconds)
+python -m aksharallm.pictures video-read                   # the judge on originals: 100%
+python -m aksharallm.pictures video-read --through ae-shapes   # the ceiling for drawings
+python -m aksharallm.pictures video-latents ae-shapes      # 393 MB; ~1 min on the card
+scripts/audio.sh flow-video-shapes                         # 30,000 steps, ~75 min
+python -m aksharallm.pictures video-report flow-video-shapes --guidance 1 --k 8
+python -m aksharallm.pictures video-draw flow-video-shapes "three purple triangles moving up"
+python -m aksharallm.pictures video-compare A.json B.json  # paired clip by clip
+```
+
+In the portal: Pictures → **Moving pictures (G5)**: reports with their looping GIFs, Draw from a
+sentence, a paired comparison, and the jobs.
+
+### Measured: the first run (2026-11-25)
+
+30,000 steps in 81 minutes on the card (0.15 s/step, 512 tokens; the still G4a model took 16
+minutes for 64), val 0.0704. Reports at k = 8: every one of the 180 captions drawn 8 times
+(same seeds in every report, so they pair), every frame read back:
+
+| | clips | count | colour | shape | motion | **all** | steady |
+|---|---|---|---|---|---|---|---|
+| seen captions, guidance 1 | 1,224 | 87.3% | 99.8% | 98.3% | 99.8% | **86.2%** | 87.3% |
+| held out: purple triangles | 96 | 89.6% | 100% | 96.9% | 100% | **86.5%** | 89.5% |
+| held out: **circles moving up** | 120 | 86.7% | 98.3% | 98.3% | 98.3% | **86.7%** | 87.4% |
+| seen, guidance 3 | 1,224 | 82.8% | 100% | 98.4% | 100% | 81.7% (86–141, p 3e-4) | 82.8% |
+| seen, "… going up" (never trained) | 1,224 | 84.2% | 98.9% | 97.4% | 98.8% | 82.8% (49–91, p 5e-4) | 84.1% |
+| circles moving up, "going" | 120 | | | | | 86.7% (4–4, p 1) | |
+
+![Every held-out caption, one clip each, frames left to right: purple triangles moving left, right, down, up; circles moving up](img/video-g5-held.png)
+
+(The same clips loop in [`img/video-g5-held.gif`](img/video-g5-held.gif); one clip per seen
+caption in [`img/video-g5-seen.gif`](img/video-g5-seen.gif).)
+
+What it says:
+
+* **Motion is solved, and it composes.** The shapes move the asked way in 98–100% of clips,
+  including circles moving up, which no training clip ever showed: circles moving up are drawn as
+  well as anything it was trained on (86.7% against 86.2%). Colour and shape hold in every frame
+  (97–100%). The new question G5 asked has a clean answer.
+* **Count is what is left, and it is not flicker.** Every miss is a wrong number of shapes, and
+  a failing clip is wrong in nearly every frame: 87.3% of frames read right against 86.2% of whole
+  clips, so a failed clip has on average one frame in twelve right. In the gallery it is an extra
+  circle drawn in the first frame and carried, moving with the others, to the last. The clip is
+  consistent with itself and wrong about the caption. By count: one shape 94.6%, two 85.4%,
+  three 78.8%. The still model (G4a) counts 99% right, so drawing eight frames at once has cost
+  counting most of all, with the same model size and the same 30,000 steps spread over eight
+  times the tokens.
+* **Guidance 3 hurts** (81.7%, p 3e-4), as it did for the still models once they drew well:
+  it pushes count further off. **A phrasing never trained on** costs 3 points on seen captions
+  (p 5e-4) and nothing on circles moving up.
+
+The judge is exact on all of this: the originals read 100%, and so do the originals through
+`ae-shapes`, so none of the 14% is the decoder's or the reader's.
+
 ## Traps to keep
 
 1. **A score that borrows a name it does not earn.** There is no FID here: FID needs a
@@ -1126,6 +1233,9 @@ transformer at 128 px, which is a compute question, not a recipe one.
 6. **A contrastive loss must know which pictures say the same thing.** With 60 or 270 facts, a
    batch repeats facts; CLIP's diagonal would count those as mismatches and train anyway
    (lesson 34).
+7. **A video judge must read every frame, and must know which way is up.** One good frame says
+   nothing about the other seven, and a picture's rows grow downwards, so "up" is a falling row
+   index (lesson 37).
 
 ## The code, in reading order
 
@@ -1152,7 +1262,8 @@ transformer at 128 px, which is a compute question, not a recipe one.
 | 19 | [`pictures/coco.py`](../aksharallm/pictures/coco.py) → `pack`, `square` · [`pictures/photos.py`](../aksharallm/pictures/photos.py) → `score`, `frechet` | G4c: COCO packed from the archives in order with its captions; the photo report, every number beside the real photos' and chance, the Fréchet distance by two `eigh` calls |
 | 20 | [`pictures/measure.py`](../aksharallm/pictures/measure.py) → `shrink` · [`pictures/clip.py`](../aksharallm/pictures/clip.py) → `picture_vectors` | larger photos: a 128-px drawing shrunk by the same area filter the 64-px corpus was packed with, before the 64-px judge sees it |
 | 21 | [`pictures/adversarial.py`](../aksharallm/pictures/adversarial.py) → `PatchDiscriminator`, `d_loss`, `g_loss`, `adaptive_weight` · [`measure.py`](../aksharallm/pictures/measure.py) → `sharpness` · [`photos.py`](../aksharallm/pictures/photos.py) → `recon_report`, `through` | sharper photos: the discriminator beside the pixel loss, its late start and adaptive weight in `train_ae.py`, and the fine-detail measure that says whether it worked |
-| 22 | [`portal/pictures.py`](../aksharallm/portal/pictures.py) · [`static/js/pictures.js`](../aksharallm/portal/static/js/pictures.js) | the Pictures tab: reports with the gallery inlined (paths re-checked to sit inside `logs/pictures/`), compare, inline Draw, jobs through `portal/jobs.py` |
+| 22 | [`pictures/video.py`](../aksharallm/pictures/video.py) → `render_clip`, `motion_of`, `judge_clip`, `encode_video_latents` · [`flow.py`](../aksharallm/pictures/flow.py) → `FlowModel.forward` (5-D input, `frame_emb`) | G5: the clip corpus as descriptions and seeds, the judge on every frame plus the centre's motion, every frame to the latent, and the flow model over eight frames in one sequence |
+| 23 | [`portal/pictures.py`](../aksharallm/portal/pictures.py) · [`static/js/pictures.js`](../aksharallm/portal/static/js/pictures.js) | the Pictures tab: reports with the gallery inlined (paths re-checked to sit inside `logs/pictures/`), compare, inline Draw, jobs through `portal/jobs.py` |
 
 Tests: `tests/test_pictures.py`. They cover the reader on every count × colour × shape, the
 reader seeing blur and recolouring, the codebook prefix ignoring later codebooks, batch
@@ -1196,6 +1307,20 @@ one loader opens either coder and G3's latents come from the autoencoder's mean 
 snap to); and a G3b run scores copies with the VQ tokenizer, not the autoencoder. Three mutants
 were checked red: sampling in eval mode, ignoring the autoencoder's latent, and scoring with the
 autoencoder.
+
+G5 adds `tests/test_video.py` (12): the reader right on every one of the 180 facts × 3 seeds and
+reading a clip played backwards as the opposite motion; a clip that stands still, loses a shape
+for one frame or changes colour for one frame fails; paths stay in the frame and shapes never
+touch; the corpus holds no held-out combination and training never uses the held-out phrasing;
+the frame embedding separates a clip from its reverse (and without it the output is the reversed
+output to within ~1e-4); a still model builds no frame embedding; the loss is zero for the true
+velocity of a clip and the sampler returns clips; latents normalised with statistics of the
+*training* clips (a corpus whose two splits differ, so the check can tell); the trainer end to
+end, judging its drawings; and two reports paired clip by clip, refusing a different seed. Nine
+mutants were checked red: "up" read as "down", a judge reading one frame, paths ignoring the
+travel, the frame embedding dropped, the seed check removed, statistics over every clip, the
+loss's time shaped for pictures only, the held-out phrasing used in training, and the corpus
+kind not saying "videos". [Lesson 37](lessons/37-motion.md) turns the picture upside down.
 
 G4b adds `tests/test_clip.py` (13): the reader on every scene and on a wrong size and place,
 a corpus that never draws its held-out combinations, scene captions round-tripping while shapes

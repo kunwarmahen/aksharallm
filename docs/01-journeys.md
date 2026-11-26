@@ -843,6 +843,22 @@ the 64-px model's; top 5 may move little, since the judge sees 64 px either way.
 sharpness rose (0.68 → 0.75) and top 5 *fell* (22% → 18%, p 0.025), so at the same model size
 and steps the bigger picture does not help ([doc 26](26-pictures.md) § Larger photos).
 
+The tenth is **moving pictures (G5)**: short clips of moving shapes, the flow model drawing eight
+frames at once in the shapes autoencoder's latent, each frame judged by the reader and the motion
+by where the shapes went:
+
+```bash
+python -m aksharallm.pictures videos                     # the clip corpus (seconds)
+python -m aksharallm.pictures video-latents ae-shapes    # every frame to the latent
+scripts/audio.sh flow-video-shapes
+python -m aksharallm.pictures video-report flow-video-shapes --guidance 1
+```
+
+**How you know it worked:** every frame reads right *and* the shapes moved the asked way, on
+captions it saw and on the two combinations it never did: purple triangles and circles moving up
+([doc 26](26-pictures.md) § G5). In the portal: Pictures → Moving pictures (G5). Measured: 86% of clips right in
+every frame, 87% of circles moving up, motion 98–100%; the misses are a wrong count held steady.
+
 **How you know G2 worked:** first run, 56 minutes on the card: 99% of seen captions and 100% of
 the never-seen purple triangles drawn right, against 89% / 70% for the best G1, no copies.
 
