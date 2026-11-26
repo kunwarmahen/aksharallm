@@ -1072,7 +1072,7 @@ guidance 1 18% → 22% (p 0.005), distance to the real photos nearly halved. **L
 compressing exactly as much and the drawer reading as many tokens, judged after shrinking to 64.
 The autoencoder raises what a drawing could score (top 5 through it 26% → 31%) and the drawings
 are sharper, but match their caption *less* (top 5 at guidance 1 22% → 18%, p 0.025): the same
-transformer in the same steps does not use the bigger picture. **G5, moving pictures** (2026-11-25): the same flow model drawing eight frames at once (512 tokens across space and time, a frame embedding) in the shapes autoencoder's latent, judged on every frame plus where the shapes went: 86% of clips right in every frame, **87% of circles moving up**, a combination never trained on, and motion 98–100%. The misses are a wrong count held steady through the clip, not flicker.
+transformer in the same steps does not use the bigger picture. **G5, moving pictures** (2026-11-25): the same flow model drawing eight frames at once (512 tokens across space and time, a frame embedding) in the shapes autoencoder's latent, judged on every frame plus where the shapes went: 86% of clips right in every frame, **87% of circles moving up**, a combination never trained on, and motion 98–100%. The misses are a wrong count held steady through the clip, not flicker. A bigger transformer (39M against 15M parameters, 2.1x the GPU time) fixes most of that: 94.7% of seen clips and 97.5% of circles moving up, three shapes 79% → 92%.
 - **The next four, built 2026-11-22 and queued for the 11-23 night**: recall capacity (the
   wide models hold all 64 keys the vocabulary has; narrow arms with 16-wide heads ask where a
   DeltaNet memory runs out, docs/19); the hybrid at ~101M against small-student-muon, with the

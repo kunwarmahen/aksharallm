@@ -1214,6 +1214,36 @@ What it says:
 The judge is exact on all of this: the originals read 100%, and so do the originals through
 `ae-shapes`, so none of the 14% is the decoder's or the reader's.
 
+### Measured: a bigger model for counting (2026-11-26)
+
+`flow-video-shapes-big` is the same config with a wider and deeper transformer (512 wide, 12
+layers, 8 heads: 39.3M parameters against 14.6M), and nothing else;
+`test_the_bigger_video_model_changes_only_the_transformers_size` pins that. Same corpus, latents,
+30,000 steps and seed. It took 169 minutes on the card (0.37 s/step) against 81, val 0.0510
+against 0.0704. Same 180 captions × 8 clips and seeds as the first run, so every clip pairs:
+
+| | first run (14.6M) | bigger (39.3M) | bigger only right / first only right | p |
+|---|---|---|---|---|
+| seen captions | 86.2% | **94.7%** | 142 / 38 | 3e-15 |
+| held out: purple triangles | 86.5% | **95.8%** | 10 / 1 | 0.01 |
+| held out: circles moving up | 86.7% | **97.5%** | 15 / 2 | 0.002 |
+| one shape | 94.6% | 97.7% | | |
+| two shapes | 85.4% | 95.6% | | |
+| three shapes | 78.8% | **91.7%** | | |
+
+![Every held-out caption from the bigger model, one clip each](img/video-g5-big-held.png)
+
+* **Count was the model's size.** Seen count goes 87.3% → 94.8%, and most of the gain is where
+  the error was: three shapes +12.9 points, two +10.2, one +3.1. Colour, shape and motion stay at
+  99.7–100%.
+* **The held-out combinations gain as much as the seen ones**, so the extra capacity went into
+  drawing, not into memorising the training facts: circles moving up 97.5%, above the seen
+  captions.
+* **It is not a matched-compute comparison.** The bigger model spent 2.1 times the GPU time. A
+  14.6M model trained 2.1 times as long is the control that would separate size from compute
+  (the distillation result, docs/24, is a reminder that more steps sometimes win). Still G4a counts
+  99% at the small size, so eight frames at once does need more model to count as well.
+
 ## Traps to keep
 
 1. **A score that borrows a name it does not earn.** There is no FID here: FID needs a
@@ -1308,7 +1338,7 @@ snap to); and a G3b run scores copies with the VQ tokenizer, not the autoencoder
 were checked red: sampling in eval mode, ignoring the autoencoder's latent, and scoring with the
 autoencoder.
 
-G5 adds `tests/test_video.py` (12): the reader right on every one of the 180 facts × 3 seeds and
+G5 adds `tests/test_video.py` (14): the reader right on every one of the 180 facts × 3 seeds and
 reading a clip played backwards as the opposite motion; a clip that stands still, loses a shape
 for one frame or changes colour for one frame fails; paths stay in the frame and shapes never
 touch; the corpus holds no held-out combination and training never uses the held-out phrasing;
@@ -1320,7 +1350,7 @@ end, judging its drawings; and two reports paired clip by clip, refusing a diffe
 mutants were checked red: "up" read as "down", a judge reading one frame, paths ignoring the
 travel, the frame embedding dropped, the seed check removed, statistics over every clip, the
 loss's time shaped for pictures only, the held-out phrasing used in training, and the corpus
-kind not saying "videos". [Lesson 37](lessons/37-motion.md) turns the picture upside down.
+kind not saying "videos". The bigger model's config is pinned to differ from the first only in the transformer's size. [Lesson 37](lessons/37-motion.md) turns the picture upside down.
 
 G4b adds `tests/test_clip.py` (13): the reader on every scene and on a wrong size and place,
 a corpus that never draws its held-out combinations, scene captions round-tripping while shapes

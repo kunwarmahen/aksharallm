@@ -1,0 +1,59 @@
+# G5, a bigger model (docs/26 § "A bigger model for counting"): flow-video-shapes with the
+# transformer widened and deepened (d 384 x 8 layers -> 512 x 12, ~2.6x the parameters) and
+# nothing else changed: same clips, latents, caption reader, steps, batch and seed. The control
+# counted one, two and three shapes right 95 / 85 / 79% of the time; the question is whether
+# that is the model's size.
+#
+#   scripts/audio.sh flow-video-shapes-big
+#   python -m aksharallm.pictures video-report flow-video-shapes-big --k 8 --guidance 1
+#   python -m aksharallm.pictures video-compare <control>.json <big>.json
+
+name: flow-video-shapes-big
+
+flow:
+  space: latent
+  image_size: 8           # set from the latents (8 frames x 8 channels x 8x8)
+  channels: 8
+  frames: 8
+  patch: 1                # one token per latent cell: 8 x 64 = 512 tokens
+  d_model: 512
+  n_layers: 12
+  n_heads: 8
+  dropout: 0.0
+  cfg_drop: 0.1
+  sample_steps: 50
+  tokenizer: checkpoints/ae-shapes/ckpt_best.pt       # wrote the latents, decodes every frame
+  score_tokenizer: null
+  books: 2
+  text: checkpoints/tiny/ckpt_best.pt
+  text_tokenizer: data/tinystories/tokenizer.json
+  text_len: 12
+
+data:
+  corpus: data/vision/videos48k
+  latents: data/pictures/latents-ae-shapes-videos48k
+  codes: none
+
+optim:
+  lr: 3.0e-4
+  min_lr_ratio: 0.1
+  warmup_steps: 1000
+  weight_decay: 0.0
+  beta1: 0.9
+  beta2: 0.99
+  grad_clip: 1.0
+  schedule: cosine
+
+train:
+  out_dir: checkpoints/flow-video-shapes-big
+  batch_size: 64
+  max_steps: 30000
+  eval_every: 1000
+  eval_batches: 8
+  sample_every: 5000
+  sample_k: 2
+  sample_guidance: 1.0
+  ckpt_every: 2000
+  log_every: 50
+  seed: 1337
+  resume: auto

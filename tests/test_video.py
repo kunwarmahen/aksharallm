@@ -274,3 +274,18 @@ def test_the_portal_lists_video_reports_inlines_their_gifs_and_pairs_them(tmp_pa
     assert c["rows"][0]["set"] == "seen captions" and c["rows"][0]["a_only"] > 0
     with pytest.raises(JobError, match="not a video model"):
         p.start({"kind": "video-report", "checkpoint": "checkpoints/tiny/ckpt_best.pt"})
+
+
+def test_the_bigger_video_model_changes_only_the_transformers_size():
+    """The counting comparison is only readable if the bigger arm changes nothing but the
+    model: same clips, latents, caption reader, steps, batch and seed."""
+    from aksharallm.config import config_to_dict
+    from aksharallm.pictures.train_flow import load_flow_config
+
+    def flat(name):
+        d = config_to_dict(load_flow_config(f"configs/{name}.yaml"))
+        d.pop("name")
+        d["train"].pop("out_dir")
+        return {f"{k}.{kk}": v for k, sub in d.items() for kk, v in sub.items()}
+    a, b = flat("flow-video-shapes"), flat("flow-video-shapes-big")
+    assert {k for k in a if a[k] != b[k]} == {"flow.d_model", "flow.n_layers", "flow.n_heads"}

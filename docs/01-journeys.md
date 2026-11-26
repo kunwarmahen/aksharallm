@@ -858,6 +858,8 @@ python -m aksharallm.pictures video-report flow-video-shapes --guidance 1
 captions it saw and on the two combinations it never did: purple triangles and circles moving up
 ([doc 26](26-pictures.md) § G5). In the portal: Pictures → Moving pictures (G5). Measured: 86% of clips right in
 every frame, 87% of circles moving up, motion 98–100%; the misses are a wrong count held steady.
+A bigger transformer (`scripts/audio.sh flow-video-shapes-big`, 39M against 15M, 2.1x the GPU time)
+fixes most of it: 95% of seen clips, 97.5% of circles moving up, three shapes 79% → 92%.
 
 **How you know G2 worked:** first run, 56 minutes on the card: 99% of seen captions and 100% of
 the never-seen purple triangles drawn right, against 89% / 70% for the best G1, no copies.
