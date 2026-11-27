@@ -289,3 +289,19 @@ def test_the_bigger_video_model_changes_only_the_transformers_size():
         return {f"{k}.{kk}": v for k, sub in d.items() for kk, v in sub.items()}
     a, b = flat("flow-video-shapes"), flat("flow-video-shapes-big")
     assert {k for k in a if a[k] != b[k]} == {"flow.d_model", "flow.n_layers", "flow.n_heads"}
+
+
+def test_the_matched_compute_control_changes_only_the_number_of_steps():
+    """The bigger model spent 2.1x the GPU time. The control is the first model given that
+    time as steps; anything else changed would make the size-vs-compute question unreadable."""
+    from aksharallm.config import config_to_dict
+    from aksharallm.pictures.train_flow import load_flow_config
+
+    def flat(name):
+        d = config_to_dict(load_flow_config(f"configs/{name}.yaml"))
+        d.pop("name")
+        d["train"].pop("out_dir")
+        return {f"{k}.{kk}": v for k, sub in d.items() for kk, v in sub.items()}
+    a, b = flat("flow-video-shapes"), flat("flow-video-shapes-long")
+    assert {k for k in a if a[k] != b[k]} == {"train.max_steps"}
+    assert b["train.max_steps"] > 2 * a["train.max_steps"]

@@ -1239,10 +1239,27 @@ against 0.0704. Same 180 captions × 8 clips and seeds as the first run, so ever
 * **The held-out combinations gain as much as the seen ones**, so the extra capacity went into
   drawing, not into memorising the training facts: circles moving up 97.5%, above the seen
   captions.
-* **It is not a matched-compute comparison.** The bigger model spent 2.1 times the GPU time. A
-  14.6M model trained 2.1 times as long is the control that would separate size from compute
-  (the distillation result, docs/24, is a reminder that more steps sometimes win). Still G4a counts
-  99% at the small size, so eight frames at once does need more model to count as well.
+* **The matched-compute control says it is size, not compute.** The bigger model spent 2.1 times
+  the GPU time, so `flow-video-shapes-long` gives the first model that time as steps: 63,000
+  instead of 30,000, nothing else changed (`test_the_matched_compute_control_changes_only_the_
+  number_of_steps`), 10,166 s against 10,146, val 0.0553. Same captions, clips and seeds:
+
+| | first run, 30k steps | **same model, 63k steps** | bigger, 30k steps |
+|---|---|---|---|
+| seen captions | 86.2% | 90.8% | **94.7%** |
+| held out: purple triangles | 86.5% | 90.6% | **95.8%** |
+| held out: circles moving up | 86.7% | 80.8% | **97.5%** |
+| one / two / three shapes | 94.6 / 85.4 / 78.8% | 96.7 / 89.2 / 84.2% | 97.7 / 95.6 / 91.7% |
+
+  Bigger against longer, paired: seen 90–43 (p 6e-5), circles moving up 22–2 (p 4e-5), purple
+  triangles 6–1 (p 0.13). Longer against the first run: seen 120–63 (p 3e-5), circles moving up
+  8–15 (p 0.21, not significant). **More steps buy about half of the gain on seen captions and
+  none on the combination it never saw**: the longer model draws seen counts better and is, if
+  anything, worse at circles moving up, where a third of its misses also lose the motion or the
+  shape (95% each against 100% for the bigger model). The same GPU hours spent on width and depth
+  win every row. This is the opposite of the distillation result (docs/24), where steps beat
+  soft targets: there the model was already big enough for its data; here, drawing eight frames
+  at once needs more model than G4a's still pictures, which count 99% at the small size.
 
 ## Traps to keep
 
