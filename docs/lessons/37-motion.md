@@ -65,3 +65,26 @@ python -m aksharallm.pictures video-report flow-video-shapes --guidance 1
 ```
 
 Or open the **Pictures** tab: "Moving pictures (G5)".
+
+## What the judge then showed
+
+With the judge trusted, it could answer a question about the *model*. The first run (14.6M
+parameters, 30,000 steps) got motion right in 98–100% of clips but miscounted: 86% of seen clips
+right, three shapes only 79%. Two runs then asked why, each one config key-group away from it
+(tests pin both):
+
+| run | what changed | seen clips | circles moving up | three shapes |
+|---|---|---|---|---|
+| `flow-video-shapes` | — | 86.2% | 86.7% | 78.8% |
+| `flow-video-shapes-long` | 63,000 steps (the bigger run's GPU time) | 90.8% | 80.8% | 84.2% |
+| `flow-video-shapes-big` | 512 wide × 12 layers (39.3M) | **94.7%** | **97.5%** | **91.7%** |
+
+Same GPU hours, two ways to spend them: as steps they buy half the gain on captions the model
+trained on and nothing on the combination it never saw; as width and depth they win every row,
+paired clip by clip (doc 26 § "A bigger model for counting"). Compare any two reports yourself:
+
+```bash
+scripts/audio.sh flow-video-shapes-big                      # ~2.8 h on the card
+python -m aksharallm.pictures video-report flow-video-shapes-big --k 8 --guidance 1 --device cuda
+python -m aksharallm.pictures video-compare A.json B.json   # same captions, clips and seeds
+```
