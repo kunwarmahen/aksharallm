@@ -107,6 +107,9 @@ class FlowConfig:
     #: G5: frames in a clip (1 = a still picture, as G2-G4). Every frame's patches go in one
     #: sequence, with a frame embedding.
     frames: int = 1
+    #: G5b: the first `context_frames` of a clip are GIVEN (clean, the real frames) and only the
+    #: rest is drawn and trained on: prediction rather than generation. 0 = draw every frame.
+    context_frames: int = 0
 
     @property
     def grid(self) -> int:
@@ -166,6 +169,10 @@ class FlowModel(nn.Module):
         self.frame_emb = nn.Embedding(fc.frames, d) if fc.frames > 1 else None
         if self.frame_emb is not None:
             nn.init.normal_(self.frame_emb.weight, std=0.02)
+        # G5b: whether a frame is given or drawn. Only built for prediction models.
+        self.given_emb = nn.Embedding(2, d) if fc.context_frames > 0 else None
+        if self.given_emb is not None:
+            nn.init.normal_(self.given_emb.weight, std=0.02)
         self.time_mlp = nn.Sequential(nn.Linear(d, d), nn.SiLU(), nn.Linear(d, d))
         self.out = nn.Linear(d, fc.patch_dim)
         for e in (self.row_emb, self.col_emb, self.word_emb, self.slot_emb):
@@ -185,6 +192,9 @@ class FlowModel(nn.Module):
             n = fc.grid * fc.grid
             patches = self.patch_in(patchify(x_t, fc.patch)).reshape(B, T, n, -1)
             frame = self.frame_emb(torch.arange(T, device=patches.device))
+            if self.given_emb is not None:
+                frame = frame + self.given_emb(
+                    (torch.arange(T, device=patches.device) < fc.context_frames).long())
             patches = (patches + pos[None, None] + frame[None, :, None]).reshape(B, T * n, -1)
             patches = patches + te[:, None]
         else:
@@ -237,15 +247,20 @@ def flow_loss(model: FlowModel, x1: torch.Tensor, words: torch.Tensor,
     t = sample_t(B, gen, x1.device)
     tt = t.view(B, *([1] * (x1.dim() - 1)))            # a picture (4-D) or a clip (5-D)
     x_t = (1 - tt) * x0 + tt * x1
+    c = getattr(getattr(model, "fc", None), "context_frames", 0)
+    if c:                       # G5b: the given frames are the real ones, and carry no loss
+        x_t = torch.cat([x1[:, :c], x_t[:, c:]], dim=1)
     v = model(x_t, t, words)
-    return ((v.float() - (x1 - x0).float()) ** 2).mean()
+    err = (v.float() - (x1 - x0).float()) ** 2
+    return (err[:, c:] if c else err).mean()
 
 
 @torch.no_grad()
 def sample(model, captions: list[str], *, steps: int | None = None, guidance: float = 1.0,
-           seed: int = 0, device: str = "cpu") -> torch.Tensor:
+           seed: int = 0, device: str = "cpu", context: torch.Tensor | None = None) -> torch.Tensor:
     """Captions -> `(B, 3, H, W)` pictures in [-1, 1], by Euler steps from noise. Seeded, so
-    the same call draws the same pictures (what makes two settings pairable)."""
+    the same call draws the same pictures (what makes two settings pairable). A prediction
+    model (G5b) is handed its first frames as `context` and they are held fixed throughout."""
     fc = model.fc
     steps = steps or fc.sample_steps
     B = len(captions)
@@ -256,6 +271,12 @@ def sample(model, captions: list[str], *, steps: int | None = None, guidance: fl
     if fc.frames > 1:
         shape = (B, fc.frames) + shape[1:]
     x = torch.randn(shape, generator=gen).to(device)
+    c = fc.context_frames
+    if c:
+        if context is None or context.shape[1] != c:
+            raise ValueError(f"this model predicts from {c} given frames: pass them as `context`")
+        context = context.to(device, x.dtype)
+        x[:, :c] = context
     guide = guidance != 1.0
     null = (model.null_condition(words) if hasattr(model, "null_condition")
             else torch.full_like(words, NULL))
@@ -268,6 +289,8 @@ def sample(model, captions: list[str], *, steps: int | None = None, guidance: fl
         else:
             v = model(x, t, words)
         x = x + v.float() / steps
+        if c:
+            x[:, :c] = context
     # Pixels live in [-1, 1]; a latent has no such range, and clamping it would distort it.
     return x.clamp(-1, 1) if fc.space == "pixels" else x
 
@@ -275,7 +298,7 @@ def sample(model, captions: list[str], *, steps: int | None = None, guidance: fl
 @torch.no_grad()
 def draw(model, captions: list[str], *, guidance: float = 1.0, steps: int | None = None,
          seed: int = 0, device: str = "cpu", batch: int = 64, tokenizer=None,
-         snap: bool | None = None) -> np.ndarray:
+         snap: bool | None = None, context: torch.Tensor | None = None) -> np.ndarray:
     """Captions -> `(B, 64, 64, 3)` uint8 pictures (`(B, T, 64, 64, 3)` clips for G5). A G3 model (`space: latent`) draws a
     normalised latent, which is mapped back with the saved statistics and decoded by
     `tokenizer`'s decoder (the tokenizer that wrote the latents)."""
@@ -287,7 +310,8 @@ def draw(model, captions: list[str], *, guidance: float = 1.0, steps: int | None
     out = []
     for i in range(0, len(captions), batch):
         x = sample(model, captions[i:i + batch], steps=steps, guidance=guidance,
-                   seed=seed + i, device=device)
+                   seed=seed + i, device=device,
+                   context=None if context is None else context[i:i + batch])
         if fc.space == "latent":
             if tokenizer is None or fc.latent_mean is None:
                 raise ValueError("a latent (G3) model needs its tokenizer and saved statistics "

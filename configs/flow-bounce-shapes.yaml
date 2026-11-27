@@ -1,0 +1,59 @@
+# G5b, bouncing shapes (docs/26 § "G5b: bouncing shapes"): the bigger G5 model (512 x 12, the
+# size that counted) given the first TWO frames of a clip and drawing the next six. Every shape
+# has its own velocity and reflects off the walls; the judge checks each drawn shape against
+# where the simulator put it. Held out: purple triangles, and circles bouncing off the top wall.
+#
+#   python -m aksharallm.pictures bounces                                   # data/vision/bounce48k
+#   python -m aksharallm.pictures video-latents ae-shapes --corpus data/vision/bounce48k
+#   scripts/audio.sh flow-bounce-shapes
+#   python -m aksharallm.pictures bounce-report flow-bounce-shapes
+name: flow-bounce-shapes
+
+flow:
+  space: latent
+  image_size: 8           # set from the latents (8 frames x 8 channels x 8x8)
+  channels: 8
+  frames: 8
+  context_frames: 2       # frames 1-2 given (the real ones); 3-8 predicted
+  patch: 1                # one token per latent cell: 8 x 64 = 512 tokens
+  d_model: 512
+  n_layers: 12
+  n_heads: 8
+  dropout: 0.0
+  cfg_drop: 0.1
+  sample_steps: 50
+  tokenizer: checkpoints/ae-shapes/ckpt_best.pt       # wrote the latents, decodes every frame
+  score_tokenizer: null
+  books: 2
+  text: checkpoints/tiny/ckpt_best.pt
+  text_tokenizer: data/tinystories/tokenizer.json
+  text_len: 12
+
+data:
+  corpus: data/vision/bounce48k
+  latents: data/pictures/latents-ae-shapes-bounce48k
+  codes: none
+
+optim:
+  lr: 3.0e-4
+  min_lr_ratio: 0.1
+  warmup_steps: 1000
+  weight_decay: 0.0
+  beta1: 0.9
+  beta2: 0.99
+  grad_clip: 1.0
+  schedule: cosine
+
+train:
+  out_dir: checkpoints/flow-bounce-shapes
+  batch_size: 64
+  max_steps: 30000
+  eval_every: 1000
+  eval_batches: 8
+  sample_every: 5000
+  sample_k: 2
+  sample_guidance: 1.0
+  ckpt_every: 2000
+  log_every: 50
+  seed: 1337
+  resume: auto

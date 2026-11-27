@@ -290,6 +290,46 @@
     </div>
 
     <div class="panel">
+      <h3>Bouncing shapes (G5b): physics from two frames</h3>
+      <p class="panel-note">
+        A bounce is not in a caption: where a shape is in frame five depends on where it started,
+        how fast it was going and which walls it met. So this model is <strong>given the first two
+        frames</strong> (where every shape is, and how fast it is going) and draws the next six. The
+        judge knows the answer because the simulator wrote it: every drawn shape must be within
+        2 pixels of where the physics put it, in all six frames, with the right count, colour and
+        shape. Two baselines say what the number means: <strong>straight on</strong> keeps the
+        velocity and never bounces (right only where nothing bounces); <strong>frozen</strong>
+        repeats frame two. Held out of training: purple triangles, and <strong>circles bouncing off
+        the top wall</strong>.
+      </p>
+      <div class="row">
+        <label class="field">Report <select id="pc-bounce-report"></select></label>
+      </div>
+      <div class="scroll-x"><table id="pc-bounce-table" class="grid"></table></div>
+      <p id="pc-bounce-note" class="panel-note"></p>
+      <div id="pc-bounce-gallery" class="pc-gen-gallery"></div>
+      <div class="row">
+        <label class="field">Model <select id="pc-bounce-gen"></select></label>
+        <label class="field">Guidance <input id="pc-bounce-g" type="number" min="0" max="10" step="0.5" value="1"></label>
+        <button id="pc-bounce-run" type="button">Make a bounce report</button>
+        <button id="pc-bounces" class="ghost" type="button">Write the corpus</button>
+        <button id="pc-bounce-read" class="ghost" type="button">Check the judge</button>
+      </div>
+      <div class="row">
+        <label class="field">a <select id="pc-ba"></select></label>
+        <label class="field">b <select id="pc-bb"></select></label>
+        <button id="pc-bcompare" type="button">Compare</button>
+      </div>
+      <div class="scroll-x"><table id="pc-bcmp" class="grid"></table></div>
+      <pre id="pc-bcmp-cmd" class="au-cmd" hidden></pre>
+      <p class="panel-note">
+        Train with the dashboard's <strong>Start</strong>: <code>flow-bounce-shapes</code>. From
+        this page a report runs on the CPU (1,140 test clips; slow, tens of minutes).
+        <span id="pc-bounce-data"></span>
+      </p>
+    </div>
+
+    <div class="panel">
       <h3>Run it from here</h3>
       <p class="panel-note">
         Train a tokenizer with the dashboard's <strong>Start</strong> (runs

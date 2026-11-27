@@ -218,8 +218,11 @@ def main(argv=None) -> int:
     print(f"model      {model.n_params() / 1e6:.2f}M params, d {fc.d_model} x {fc.n_layers} "
           f"layers, {fc.space}: {fc.channels}x{fc.image_size}x{fc.image_size} as "
           f"{fc.grid}x{fc.grid} patches of {fc.patch}"
-          + (f", {fc.frames} frames in one sequence" if fc.frames > 1 else ""))
-    if fc.frames > 1:
+          + (f", {fc.frames} frames in one sequence" if fc.frames > 1 else "")
+          + (f", the first {fc.context_frames} GIVEN (predicted, not drawn)" if fc.context_frames else ""))
+    if fc.context_frames:
+        from .bounce import TRAIN as said_in
+    elif fc.frames > 1:
         from .video import TRAIN as said_in
     else:
         from .phrases import TRAIN as said_in
@@ -306,6 +309,20 @@ def main(argv=None) -> int:
         kind = manifest_kind(cfg.data.corpus)
         if kind == "coco":       # photos: no reader; `pictures coco-report` scores them
             return None
+        if kind == "videos" and fc.context_frames:   # G5b: predict a small test set
+            from .bounce import report as bounce_report
+            r, _, _ = bounce_report(model, tokenizer, n_seen=180, n_each=40,
+                                    guidance=cfg.train.sample_guidance, device=device)
+            held = [v["all"] for v in r["held_out"].values() if v]
+            s = {"seen_all": r["seen"]["all"], "held_out_all": float(np.mean(held)),
+                 "bouncing": r["seen_bouncing"]["all"], "within": r["seen"]["where"],
+                 "guidance": cfg.train.sample_guidance}
+            print(f"           predicted at guidance {cfg.train.sample_guidance:g}: seen all "
+                  f"{s['seen_all'] * 100:.0f}% (bouncing {s['bouncing'] * 100:.0f}%, within "
+                  f"{r['tol']:g} px {s['within'] * 100:.0f}%)  |  held-out all "
+                  f"{s['held_out_all'] * 100:.0f}%")
+            model.train()
+            return s
         if kind == "videos":     # G5: every fact once per k, each frame read, plus the motion
             from .video import all_facts as video_facts, caption_of as video_caption, judge_clips
             vfacts = video_facts()
@@ -421,6 +438,9 @@ def main(argv=None) -> int:
     from ..vision.image import manifest_kind
     if manifest_kind(cfg.data.corpus) == "coco":
         print(f"    measure: python -m aksharallm.pictures coco-report {cfg.name} --clip clip-coco")
+        return 0
+    if manifest_kind(cfg.data.corpus) == "videos" and fc.context_frames:
+        print(f"    measure: python -m aksharallm.pictures bounce-report {cfg.name}")
         return 0
     if manifest_kind(cfg.data.corpus) == "videos":
         print(f"    measure: python -m aksharallm.pictures video-report {cfg.name} --guidance 3")

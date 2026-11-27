@@ -1,0 +1,184 @@
+"""G5b: bouncing shapes (pictures/bounce.py, docs/26 § "G5b: bouncing shapes").
+
+The judge compares every drawn shape with where the simulator put it, so the simulator, the
+judge and the two baselines are pinned first: a wall reflects, the top wall is the low row,
+the true clip scores 100%, and a clip that ignores the bounce fails exactly where one happens.
+Then the model: the given frames are held fixed while drawing and carry no loss.
+"""
+
+import numpy as np
+import pytest
+import torch
+
+from aksharallm.pictures import bounce as B
+from aksharallm.pictures.video import FRAMES
+
+
+def test_a_shape_reflects_off_a_wall_and_keeps_its_speed():
+    lo, hi = B._lo_hi()
+    p0 = np.array([[lo + 1.0, 30.0]])
+    v0 = np.array([[-4.0, 3.0]])                     # heading up (falling row) and right
+    path, events = B.trajectory(p0, v0)
+    assert path[:, :, 0].min() >= lo and path[:, :, 0].max() <= hi
+    assert path[1, 0, 0] == pytest.approx(2 * lo - (lo + 1.0 - 4.0))      # mirrored at the wall
+    assert path[2, 0, 0] > path[1, 0, 0]                                   # now going down
+    assert events[0] == (1, 0, "top")                # rows grow downwards: low row = top wall
+    steps = np.abs(np.diff(path, axis=0))
+    assert np.allclose(steps[:, 0, 1], 3.0)          # the other axis never changes speed
+
+
+def test_the_true_clip_scores_every_test_clip_right_and_the_baselines_say_what_it_means():
+    items = B.test_set(n_seen=120, n_each=20)
+    true = np.stack([B.render_bounce(it["fact"], it["seed"]) for it in items])
+    r = B.score(items, true, true)
+    assert r["seen"]["all"] == 1.0
+    assert all(v["all"] == 1.0 for v in r["held_out"].values())
+    # straight on is right exactly when nothing bounces in the predicted frames
+    assert r["seen_straight"]["straight on"] == 1.0
+    assert r["seen_bouncing"]["straight on"] < 0.1
+    assert r["held_out"]["circles off the top"]["straight on"] == 0.0
+    assert r["seen"]["frozen"] == 0.0
+
+
+def _straight_on_clip(fact, seed):
+    """The clip a model that never learned the bounce would draw: frames 1-2 true, then each
+    shape at the velocity they show, through the wall and clipped by the frame."""
+    from aksharallm.vision.image import _RENDER, COLOURS, IMAGE_SIZE
+    from aksharallm.pictures.reader import BACKGROUND
+    path, _ = B.trajectory(*B.start_state(fact["count"], seed))
+    v = path[1] - path[0]
+    out = np.full((FRAMES, IMAGE_SIZE, IMAGE_SIZE, 3), BACKGROUND, dtype=np.uint8)
+    for t in range(FRAMES):
+        pts = path[t] if t < B.CONTEXT else path[1] + v * (t - 1)
+        for cy, cx in pts:
+            out[t][_RENDER[fact["shape"]](IMAGE_SIZE, cy, cx, B.RADIUS)] = COLOURS[fact["colour"]]
+    return out
+
+
+def test_a_drawing_that_ignores_the_bounce_fails_where_it_bounces_and_only_there():
+    """Drawn and judged from pixels, it agrees with the position-only baseline clip by clip
+    (a bounce so shallow that sliding on stays within TOL is right for both), passes every
+    clip that does not bounce, and fails nearly every clip that does."""
+    items = B.test_set(n_seen=120, n_each=20)[:80]
+    got = []
+    for it in items:
+        true = B.render_bounce(it["fact"], it["seed"])
+        j = B.judge(_straight_on_clip(it["fact"], it["seed"]), true, it["fact"])
+        assert j["all"] == B.baseline(it["fact"], it["seed"], "straight on"), it
+        got.append((it["bounces"], j["all"]))
+    assert all(ok for bounced, ok in got if not bounced)
+    assert np.mean([ok for bounced, ok in got if bounced]) < 0.1
+
+
+def test_the_corpus_holds_nothing_held_out_and_never_bounces_between_the_given_frames(tmp_path):
+    man = B.bounce_corpus(tmp_path, n_clips=300, progress=None)
+    for f, s in zip(man.facts, man.seeds):
+        _, events = B.trajectory(*B.start_state(f["count"], s))
+        assert B.held_out(f, events) is None
+        assert not any(t < B.CONTEXT for t, _, _ in events)
+    assert man.clip(0).shape == (FRAMES, 64, 64, 3)          # rendered through the G5 manifest
+
+
+def test_every_held_out_circle_bounces_off_the_top_in_a_frame_it_must_predict():
+    items = B.test_set(n_seen=30, n_each=30)
+    for it in items:
+        if it["group"] == "circles off the top":
+            _, events = B.trajectory(*B.start_state(it["fact"]["count"], it["seed"]))
+            assert any(t >= B.CONTEXT and w == "top" for t, _, w in events)
+    assert B.test_set(n_seen=30, n_each=30) == items                     # fixed, so reports pair
+
+
+def _model(context=2):
+    from aksharallm.pictures.flow import FlowConfig, FlowModel
+    fc = FlowConfig(space="latent", image_size=4, channels=2, patch=1, d_model=32, n_layers=1,
+                    n_heads=2, frames=4, context_frames=context, latent_mean=[0, 0],
+                    latent_std=[1, 1])
+    return FlowModel(fc)
+
+
+def test_the_given_frames_are_held_fixed_while_the_rest_is_drawn():
+    from aksharallm.pictures.flow import sample
+    torch.manual_seed(0)
+    model = _model().eval()
+    torch.nn.init.normal_(model.out.weight, std=0.5)          # a model that moves things
+    ctx = torch.randn(3, 2, 2, 4, 4)
+    x = sample(model, ["one red circle"] * 3, steps=4, context=ctx)   # 3-word model
+    assert torch.equal(x[:, :2], ctx)
+    assert not torch.allclose(x[:, 2:], torch.zeros_like(x[:, 2:]))
+    with pytest.raises(ValueError):
+        sample(model, ["one red circle"], steps=2)
+
+
+def test_the_given_frames_carry_no_loss():
+    """A model exactly right on the drawn frames and wrong on the given ones has zero loss."""
+    from aksharallm.pictures.flow import flow_loss
+
+    class Right(torch.nn.Module):
+        def __init__(self, fc):
+            super().__init__()
+            self.fc = fc
+
+        def forward(self, x_t, t, words):
+            v = (x1 - x_t) / (1 - t.view(-1, 1, 1, 1, 1))       # the velocity to x1
+            v = v.clone()
+            v[:, :2] = 99.0                                     # nonsense on the given frames
+            return v
+    fc = _model().fc
+    x1 = torch.randn(2, 4, 2, 4, 4)
+    gen = torch.Generator().manual_seed(0)
+    loss = flow_loss(Right(fc), x1, torch.zeros(2, 3, dtype=torch.long), gen)
+    assert float(loss) < 1e-8
+
+
+def test_a_model_that_draws_every_frame_builds_no_given_embedding():
+    assert _model(context=0).given_emb is None
+    assert _model(context=2).given_emb is not None
+
+
+def test_two_reports_pair_only_on_the_same_clips():
+    items = B.test_set(n_seen=6, n_each=2)
+    a = {"items": items, "seed": 0, "correct": "1" * 6 + "0" * 4}
+    b = {"items": items, "seed": 0, "correct": "0" * 6 + "1" * 4}
+    r = B.compare(a, b)
+    assert (r["seen"]["a_only"], r["seen"]["b_only"]) == (6, 0)
+    assert r["purple triangles"]["b_only"] == 2
+    with pytest.raises(ValueError):
+        B.compare(a, {**b, "seed": 1})
+
+
+def test_the_bounce_model_is_the_bigger_video_model_with_given_frames():
+    from aksharallm.config import config_to_dict
+    from aksharallm.pictures.train_flow import load_flow_config
+
+    def flat(name):
+        d = config_to_dict(load_flow_config(f"configs/{name}.yaml"))
+        d.pop("name")
+        d["train"].pop("out_dir")
+        return {f"{k}.{kk}": v for k, sub in d.items() for kk, v in sub.items()}
+    a, b = flat("flow-video-shapes-big"), flat("flow-bounce-shapes")
+    assert {k for k in a if a[k] != b[k]} == {"flow.context_frames", "data.corpus", "data.latents"}
+
+
+def test_the_portal_lists_bounce_reports_and_pairs_them(tmp_path):
+    import json
+
+    from aksharallm.portal.jobs import JobError
+    from aksharallm.portal.pictures import Pictures
+    items = B.test_set(n_seen=6, n_each=2)
+    g = {"n": 1, "all": 1.0, "looks": 1.0, "where": 1.0, "median_error": 0.1,
+         "straight on": 0.0, "frozen": 0.0}
+    base = {"run": "flow-b", "step": 9, "guidance": 1.0, "seed": 0, "items": items, "tol": B.TOL,
+            "context": 2, "seen": g, "seen_bouncing": g, "seen_straight": None,
+            "held_out": {k: g for k in B.GROUPS}, "correct": "1" * len(items), "gallery": []}
+    out = tmp_path / "logs/pictures"
+    out.mkdir(parents=True)
+    (out / "bounce-a.json").write_text(json.dumps(base))
+    (out / "bounce-b.json").write_text(json.dumps(base | {"correct": "0" * len(items)}))
+    p = Pictures(tmp_path)
+    assert sorted(r["name"] for r in p.bounce_reports()) == ["bounce-a.json", "bounce-b.json"]
+    assert p.report("bounce-a.json")["tol"] == B.TOL
+    c = p.compare("bounce-a.json", "bounce-b.json")
+    assert c["rows"][0]["set"] == "seen" and c["rows"][0]["a_only"] == 6
+    assert "bounce-compare" in c["command"]
+    with pytest.raises(JobError, match="not a bouncing-shapes model"):
+        p.start({"kind": "bounce-report", "checkpoint": "checkpoints/tiny/ckpt_best.pt"})

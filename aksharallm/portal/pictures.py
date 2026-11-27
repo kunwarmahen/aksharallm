@@ -38,7 +38,7 @@ from ..audio.ttsreports import finite
 from .jobs import CliJobs, JobError
 
 RESULTS = Path("logs/pictures")
-_NAME = re.compile(r"^(report|gen|clip|coco|recon|video)-[A-Za-z0-9_.-]+\.json$")
+_NAME = re.compile(r"^(report|gen|clip|coco|recon|video|bounce)-[A-Za-z0-9_.-]+\.json$")
 
 
 class PicturesError(RuntimeError):
@@ -90,6 +90,7 @@ class Pictures:
             out.append({"rel": str(path.relative_to(self.root)), "step": blob.get("step"),
                         "corpus_kind": kind,
                         "kind": ("G1" if stage == "picgen" else
+                                 "G5b" if int(pg.get("context_frames") or 0) > 0 else
                                  "G5" if int(pg.get("frames") or 1) > 1 else "G4" if pg.get("text")
                                  else "G3" if pg.get("space") == "latent" else "G2"),
                         "books": pg.get("books"), "tokenizer": pg.get("tokenizer"),
@@ -210,6 +211,28 @@ class Pictures:
                 continue
         return out
 
+    def bounce_reports(self) -> list[dict]:
+        """G5b reports (`bounce-*`): every test clip predicted from its first two frames."""
+        out = []
+        for p in sorted((self.root / RESULTS).glob("bounce-*.json"),
+                        key=lambda p: p.stat().st_mtime, reverse=True):
+            try:
+                d = json.loads(p.read_text())
+                held = {k: (v or {}).get("all") for k, v in (d.get("held_out") or {}).items()}
+                out.append({"name": p.name, "run": d.get("run"), "step": d.get("step"),
+                            "guidance": d.get("guidance"), "seen_all": d["seen"]["all"],
+                            "bouncing": (d.get("seen_bouncing") or {}).get("all"),
+                            "straight_on": (d.get("seen_bouncing") or {}).get("straight on"),
+                            "held_out": held})
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+        return out
+
+    def bounce_corpus(self) -> dict:
+        m = self.root / "data/vision/bounce48k/manifest.json"
+        lat = self.root / "data/pictures/latents-ae-shapes-bounce48k/latents.npy"
+        return {"ready": m.is_file(), "latents": lat.is_file()}
+
     def video_corpus(self) -> dict:
         m = self.root / "data/vision/videos48k/manifest.json"
         lat = self.root / "data/pictures/latents-ae-shapes-videos48k/latents.npy"
@@ -252,6 +275,8 @@ class Pictures:
                        "coco_reports": self.coco_reports(),
                        "video_reports": self.video_reports(),
                        "videos": self.video_corpus(),
+                       "bounce_reports": self.bounce_reports(),
+                       "bounces": self.bounce_corpus(),
                        "photo_coders": self.photo_coders(),
                        "coco": {"train": (self.root / "data/vision/coco64/manifest.json").is_file(),
                                 "val": (self.root / "data/vision/coco64-val/manifest.json").is_file()},
@@ -284,6 +309,8 @@ class Pictures:
     def compare(self, a: str, b: str) -> dict:
         from ..pictures.measure import compare
         x, y = self._load(a), self._load(b)
+        if a.startswith("bounce-") or b.startswith("bounce-"):
+            return self._bounce_compare(a, b, x, y)
         if a.startswith("video-") or b.startswith("video-"):
             return self._video_compare(a, b, x, y)
         if a.startswith("gen-") or b.startswith("gen-"):
@@ -313,6 +340,20 @@ class Pictures:
                                 for k, v in parts.items()],
                        "command": f"python -m aksharallm.pictures video-compare "
                                   f"{RESULTS}/{a} {RESULTS}/{b}{flag}"})
+
+    def _bounce_compare(self, a: str, b: str, x: dict, y: dict) -> dict:
+        from ..pictures.bounce import compare
+        if not (a.startswith("bounce-") and b.startswith("bounce-")):
+            raise PicturesError("pair two bounce reports")
+        try:
+            parts = compare(x, y)
+        except ValueError as e:
+            raise PicturesError(str(e)) from e
+        return finite({"a": a, "b": b,
+                       "rows": [{"set": k if k.startswith("seen") else f"held out: {k}", **v}
+                                for k, v in parts.items()],
+                       "command": f"python -m aksharallm.pictures bounce-compare "
+                                  f"{RESULTS}/{a} {RESULTS}/{b}"})
 
     def video_draw(self, spec: dict) -> dict:
         """G5: draw one sentence as clips, inline on the CPU, each judged frame by frame.
@@ -388,7 +429,7 @@ class Pictures:
         from ..pictures.reader import judge
         from ..pictures.scenes import held_out
         rel = str(spec.get("checkpoint") or "")
-        if rel not in {g["rel"] for g in self.generators() if g["kind"] != "G5"}:
+        if rel not in {g["rel"] for g in self.generators() if g["kind"] not in ("G5", "G5b")}:
             raise PicturesError(f"not a drawing model for still pictures (G1-G4): {rel!r}")
         caption = " ".join(str(spec.get("caption") or "").lower().split())
         kind = next((g["kind"] for g in self.generators() if g["rel"] == rel), "G1")
@@ -442,7 +483,7 @@ class Pictures:
         kind = spec.get("kind")
         if kind == "gen-report":
             rel = str(spec.get("checkpoint") or "")
-            if rel not in {g["rel"] for g in self.generators() if g["kind"] != "G5"}:
+            if rel not in {g["rel"] for g in self.generators() if g["kind"] not in ("G5", "G5b")}:
                 raise JobError(f"not a drawing model for still pictures (G1-G4): {rel!r}")
             k = int(spec.get("k") or 8)
             guidance = float(spec.get("guidance") if spec.get("guidance") is not None else 3.0)
@@ -521,6 +562,28 @@ class Pictures:
                                    + ("" if phrasing == "canonical" else f", phrased '{phrasing}'"))
         if kind == "videos":
             return self.jobs.start(["videos"], "write the moving-shapes corpus (seconds)")
+        if kind == "bounce-report":
+            rel = str(spec.get("checkpoint") or "")
+            if rel not in {g["rel"] for g in self.generators() if g["kind"] == "G5b"}:
+                raise JobError(f"not a bouncing-shapes model (G5b): {rel!r}")
+            guidance = float(spec.get("guidance") if spec.get("guidance") is not None else 1.0)
+            if not 0 <= guidance <= 10:
+                raise JobError("guidance 0–10")
+            return self.jobs.start(["bounce-report", rel, "--guidance", f"{guidance:g}",
+                                    "--device", "cpu"],
+                                   f"G5b report on {rel}: 1,140 test clips predicted from two "
+                                   f"frames, guidance {guidance:g}")
+        if kind == "bounces":
+            return self.jobs.start(["bounces"], "write the bouncing-shapes corpus (~5 min)")
+        if kind == "bounce-read":
+            through = str(spec.get("through") or "")
+            argv = ["bounce-read"]
+            if through:
+                if through not in {c["rel"] for c in self.coders()}:
+                    raise JobError(f"not a picture coder: {through!r}")
+                argv += ["--through", through]
+            return self.jobs.start(argv, "the judge on the 1,140 true test clips (must be 100%)"
+                                   + (f", through {through}" if through else ""))
         if kind == "video-read":
             through = str(spec.get("through") or "")
             argv = ["video-read", "--n", "500"]

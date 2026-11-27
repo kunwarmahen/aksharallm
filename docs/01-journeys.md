@@ -862,6 +862,23 @@ A bigger transformer (`scripts/audio.sh flow-video-shapes-big`, 39M against 15M,
 fixes most of it: 95% of seen clips, 97.5% of circles moving up, three shapes 79% → 92%. The same
 GPU time spent as steps on the small model (`flow-video-shapes-long`) reaches only 91% and 81%: size, not compute.
 
+**Then physics (G5b): bouncing shapes.** The model is given the first two frames of a clip and
+draws the next six; every shape bounces off the walls, and the judge holds each drawn shape to
+within 2 pixels of where the simulator put it:
+
+```bash
+python -m aksharallm.pictures bounces                    # the bouncing corpus (~5 min)
+python -m aksharallm.pictures bounce-read --through ae-shapes   # judge + baselines: must be 100%
+python -m aksharallm.pictures video-latents ae-shapes --corpus data/vision/bounce48k
+scripts/audio.sh flow-bounce-shapes
+python -m aksharallm.pictures bounce-report flow-bounce-shapes
+```
+
+**How you know it worked:** it beats the **straight on** baseline (keep the velocity, never
+bounce), which is right on only 1% of clips that bounce, and it gets circles bouncing off the top
+wall, which training never showed ([doc 26](26-pictures.md) § G5b). In the portal: Pictures →
+Bouncing shapes (G5b).
+
 **How you know G2 worked:** first run, 56 minutes on the card: 99% of seen captions and 100% of
 the never-seen purple triangles drawn right, against 89% / 70% for the best G1, no copies.
 

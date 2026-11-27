@@ -33,6 +33,14 @@ G5, short videos of moving shapes:
     python -m aksharallm.pictures video-compare A.json B.json
     python -m aksharallm.pictures video-draw flow-video-shapes "two red circles moving left"
 
+G5b, bouncing shapes, predicted from two given frames and judged against the simulator:
+
+    python -m aksharallm.pictures bounces                    # data/vision/bounce48k
+    python -m aksharallm.pictures bounce-read --through ae-shapes   # judge + baselines, ceiling
+    python -m aksharallm.pictures video-latents ae-shapes --corpus data/vision/bounce48k
+    python -m aksharallm.pictures bounce-report flow-bounce-shapes
+    python -m aksharallm.pictures bounce-compare A.json B.json
+
 Training is `scripts/audio.sh imgtok-shapes` (or `python -m aksharallm.pictures.train
 configs/imgtok-shapes.yaml`), `scripts/audio.sh imggen-shapes` for G1, and
 `scripts/audio.sh flow-shapes` for G2.
@@ -626,7 +634,7 @@ def cmd_video_latents(args) -> int:
     return 0
 
 
-def _load_video_model(name: str, device: str):
+def _load_video_model(name: str, device: str, predict: bool | None = False):
     from .flow import load_flow
     from .train import load_coder
     root = _root()
@@ -634,6 +642,10 @@ def _load_video_model(name: str, device: str):
     model, fc, blob = load_flow(path, device, root)
     if fc.frames < 2:
         raise SystemExit(f"{path} draws still pictures (frames {fc.frames}); use gen-report/draw")
+    if predict is not None and bool(fc.context_frames) != predict:
+        raise SystemExit(f"{path} " + ("predicts from given frames (G5b); use bounce-report"
+                                       if fc.context_frames else
+                                       "draws whole clips from a caption (G5); use video-report"))
     coder, _ = load_coder(root / fc.tokenizer if not Path(fc.tokenizer).is_absolute()
                           else fc.tokenizer, device)
     return path, model, coder, blob
@@ -675,6 +687,90 @@ def cmd_video_report(args) -> int:
     f = root / RESULTS / f"{stem}.json"
     f.write_text(json.dumps(out, indent=1))
     print(f"\nwrote {f}  (gallery: {stem}/clips-seen.gif, -held.gif)")
+    return 0
+
+
+def cmd_bounces(args) -> int:
+    from .bounce import bounce_corpus
+    bounce_corpus(args.out, n_clips=args.n, seed=args.seed)
+    return 0
+
+
+def _print_bounce(rep: dict) -> None:
+    print("                         n     all   looks  within  median  | straight on  frozen")
+    rows = [("seen", rep["seen"]), ("  bouncing", rep["seen_bouncing"]),
+            ("  not bouncing", rep["seen_straight"])] + [
+        (f"held out: {k}", v) for k, v in rep["held_out"].items()]
+    for label, g in rows:
+        if g:
+            med = "    –" if g["median_error"] is None else f"{g['median_error']:5.2f}"
+            print(f"  {label:<23}{g['n']:>4} {g['all'] * 100:6.1f}% {g['looks'] * 100:6.1f}% "
+                  f"{g['where'] * 100:6.1f}%  {med}px |   {g['straight on'] * 100:6.1f}%  "
+                  f"{g['frozen'] * 100:5.1f}%")
+    print(f"  (all = right count/colour/shape in all {FRAMES_PREDICTED} predicted frames AND every "
+          f"shape within {rep['tol']:g} px of the physics)")
+
+
+FRAMES_PREDICTED = 6
+
+
+def cmd_bounce_read(args) -> int:
+    """The judge on the test set's true clips (must be 100%), the two baselines, and with
+    --through the same clips through an autoencoder: the ceiling for a drawing in its latent."""
+    import numpy as np
+
+    from .bounce import TOL, render_bounce, score, test_set
+    items = test_set()
+    true = np.stack([render_bounce(it["fact"], it["seed"]) for it in items])
+    drawn = true
+    label = "the true clips"
+    if args.through:
+        from .train import load_coder
+        from .video import through
+        coder, _ = load_coder(find_checkpoint(args.through, _root()), _device(args.device))
+        drawn = np.concatenate([through(coder, true[i:i + 64], _device(args.device))
+                                for i in range(0, len(true), 64)])
+        label = f"the true clips through {args.through}"
+    r = score(items, drawn, true)
+    r["tol"] = TOL
+    print(f"{len(items)} test clips, {label}:\n")
+    _print_bounce(r)
+    return 0
+
+
+def cmd_bounce_report(args) -> int:
+    from .bounce import gallery, report
+    device = _device(args.device)
+    path, model, coder, blob = _load_video_model(args.checkpoint, device, predict=True)
+    rep, true, drawn = report(model, coder, guidance=args.guidance, steps=args.steps,
+                              seed=args.seed, device=device)
+    run = path.parent.name
+    stem = f"bounce-{run}-step{blob.get('step')}-g{args.guidance:g}"
+    if args.steps:
+        stem += f"-n{args.steps}"
+    if args.seed:
+        stem += f"-s{args.seed}"
+    root = _root()
+    names = gallery(true, drawn, rep, root / RESULTS / stem / "clips")
+    print(f"{path} (G5b, step {blob.get('step')}): {len(rep['items'])} test clips, the first "
+          f"{rep['context']} frames given, guidance {args.guidance:g}, {rep['seconds']}s\n")
+    _print_bounce(rep)
+    out = rep | {"checkpoint": str(path), "run": run, "step": blob.get("step"),
+                 "gallery": [f"{stem}/{n}" for n in names]}
+    f = root / RESULTS / f"{stem}.json"
+    f.write_text(json.dumps(out, indent=1))
+    print(f"\nwrote {f}  (gallery: {stem}/clips-pairs.png: true above drawn)")
+    return 0
+
+
+def cmd_bounce_compare(args) -> int:
+    from .bounce import compare
+    a, b = (json.loads(Path(f).read_text()) for f in (args.a, args.b))
+    for part, r in compare(a, b).items():
+        p = "–" if r["p"] is None else f"{r['p']:.3g}"
+        print(f"{part:<20} n {r['n']:>4}   a {r['a'] * 100:5.1f}%   b {r['b'] * 100:5.1f}%   "
+              f"b only {r['b_only']:>3}   a only {r['a_only']:>3}   p {p}")
+    print(f"\na = {args.a}\nb = {args.b}")
     return 0
 
 
@@ -911,6 +1007,28 @@ def main(argv=None) -> int:
     s.add_argument("--out", default=None)
     s.add_argument("--device", default="auto")
     s.set_defaults(fn=cmd_video_draw)
+    s = sub.add_parser("bounces", help="G5b: the bouncing-shapes corpus (descriptions + seeds)")
+    s.add_argument("--out", default="data/vision/bounce48k")
+    s.add_argument("--n", type=int, default=48000)
+    s.add_argument("--seed", type=int, default=0)
+    s.set_defaults(fn=cmd_bounces)
+    s = sub.add_parser("bounce-read", help="G5b: the judge and the baselines on the test set's "
+                       "true clips (must be 100%%), or through an autoencoder")
+    s.add_argument("--through", default=None, help="an autoencoder: the ceiling for drawings")
+    s.add_argument("--device", default="cpu")
+    s.set_defaults(fn=cmd_bounce_read)
+    s = sub.add_parser("bounce-report", help="G5b: predict every test clip from its first two "
+                       "frames and judge it against the physics")
+    s.add_argument("checkpoint")
+    s.add_argument("--guidance", type=float, default=1.0)
+    s.add_argument("--steps", type=int, default=None)
+    s.add_argument("--seed", type=int, default=0)
+    s.add_argument("--device", default="auto")
+    s.set_defaults(fn=cmd_bounce_report)
+    s = sub.add_parser("bounce-compare", help="G5b: two bounce reports, paired clip by clip")
+    s.add_argument("a")
+    s.add_argument("b")
+    s.set_defaults(fn=cmd_bounce_compare)
     args = ap.parse_args(argv)
     return args.fn(args)
 

@@ -299,6 +299,70 @@ async function videoCompare() {
   } catch (e) { flash(e.message, 'error'); }
 }
 
+const BOUNCE_ROWS = [['seen', 'seen'], ['  bouncing', 'seen_bouncing'], ['  not bouncing', 'seen_straight']];
+
+async function showBounceReport(name) {
+  if (!name) {
+    $('#pc-bounce-table').innerHTML = '<tbody><tr><td>no bounce report yet — train '
+      + '<code>flow-bounce-shapes</code>, then Make a bounce report below</td></tr></tbody>';
+    $('#pc-bounce-note').textContent = '';
+    $('#pc-bounce-gallery').innerHTML = '';
+    return;
+  }
+  const r = await api(`/api/pictures/report?name=${encodeURIComponent(name)}`);
+  const rows = [...BOUNCE_ROWS.map(([l, k]) => [l, r[k]]),
+    ...Object.entries(r.held_out || {}).map(([k, v]) => [`held out: ${k}`, v])];
+  $('#pc-bounce-table').innerHTML = '<thead><tr><th></th><th>clips</th><th>all</th><th>looks right</th>'
+    + `<th>within ${r.tol} px</th><th>median error</th><th>straight on</th><th>frozen</th></tr></thead><tbody>`
+    + rows.filter(([, g]) => g).map(([label, g]) => `<tr><td>${escHtml(label)}</td><td>${fmt.int(g.n)}</td>`
+      + `<td>${pct(g.all)}</td><td>${pct(g.looks)}</td><td>${pct(g.where)}</td>`
+      + `<td>${g.median_error == null ? '–' : fmt.num(g.median_error, 2) + ' px'}</td>`
+      + `<td>${pct(g['straight on'])}</td><td>${pct(g.frozen)}</td></tr>`).join('') + '</tbody>';
+  $('#pc-bounce-note').innerHTML = `step ${fmt.int(r.step)}, the first ${r.context} frames given, `
+    + `guidance ${r.guidance}. <em>all</em> = right in all predicted frames and every shape within `
+    + `${r.tol} px of the physics.`;
+  const labels = ['true clip above, drawn below: bouncing clips of each group', 'drawn clips, looping'];
+  $('#pc-bounce-gallery').innerHTML = (r.gallery_png || []).map((src, i) => `<figure><img src="${src}" `
+    + `loading="lazy" alt="${escHtml(labels[i] || '')}"><figcaption>${escHtml(labels[i] || '')}</figcaption></figure>`).join('');
+}
+
+async function bounceCompare() {
+  try {
+    const res = await post('/api/pictures/compare', { a: $('#pc-ba').value, b: $('#pc-bb').value });
+    $('#pc-bcmp').innerHTML = '<thead><tr><th>clips</th><th>n</th><th>a: all</th><th>b: all</th>'
+      + '<th>b right, a wrong</th><th>a right, b wrong</th><th>p</th></tr></thead><tbody>'
+      + res.rows.map((r) => `<tr><td>${escHtml(r.set)}</td><td>${fmt.int(r.n)}</td><td>${pct(r.a)}</td>`
+        + `<td>${pct(r.b)}</td><td>${r.b_only}</td><td>${r.a_only}</td>`
+        + `<td>${r.p == null ? '–' : fmt.num(r.p, 3)}</td></tr>`).join('') + '</tbody>';
+    $('#pc-bcmp-cmd').hidden = false;
+    $('#pc-bcmp-cmd').textContent = res.command;
+  } catch (e) { flash(e.message, 'error'); }
+}
+
+function loadBounce(res) {
+  const reps = res.bounce_reports || [];
+  const opts = reps.map((r) => `<option value="${escHtml(r.name)}">${escHtml(r.name)} — bouncing `
+    + `${pct(r.bouncing)}</option>`).join('');
+  for (const id of ['#pc-bounce-report', '#pc-ba', '#pc-bb']) {
+    const keep = $(id).value;
+    $(id).innerHTML = opts;
+    if (keep && reps.some((r) => r.name === keep)) $(id).value = keep;
+  }
+  if (!$('#pc-bb').value && reps[1]) $('#pc-bb').value = reps[1].name;
+  $('#pc-bcompare').disabled = reps.length < 2;
+  const gens = (res.generators || []).filter((g) => g.kind === 'G5b');
+  const keepG = $('#pc-bounce-gen').value;
+  $('#pc-bounce-gen').innerHTML = gens.map((g) => `<option value="${escHtml(g.rel)}">${escHtml(g.rel)} — step ${fmt.int(g.step)}</option>`).join('');
+  if (keepG && gens.some((g) => g.rel === keepG)) $('#pc-bounce-gen').value = keepG;
+  $('#pc-bounce-run').disabled = !gens.length;
+  const v = res.bounces || {};
+  $('#pc-bounce-data').textContent = !v.ready
+    ? 'The corpus is not written yet: Write the corpus (~5 min).'
+    : v.latents ? 'data/vision/bounce48k and its latents are ready.'
+      : 'data/vision/bounce48k is written; its latents are made when the run starts.';
+  return showBounceReport($('#pc-bounce-report').value || null);
+}
+
 function loadVideo(res) {
   const reps = res.video_reports || [];
   const opts = reps.map((r) => `<option value="${escHtml(r.name)}">${escHtml(r.name)} — seen `
@@ -348,7 +412,7 @@ async function load() {
   genOptions($('#pc-gb'), $('#pc-gb').value || (pc.genReports[1] || {}).name);
   await showGenReport($('#pc-gen-report').value || null);
   $('#pc-gcompare').disabled = pc.genReports.length < 2;
-  const gens = (res.generators || []).filter((g) => g.kind !== 'G5');   // G5 has its own panel
+  const gens = (res.generators || []).filter((g) => !g.kind.startsWith('G5'));   // G5, G5b have their own panels
   pc.gens = gens;
   const genOpts = gens.map((g) => `<option value="${escHtml(g.rel)}">${escHtml(g.kind || 'G1')} · `
     + `${escHtml(g.rel)} — step ${fmt.int(g.step)}</option>`).join('');
@@ -409,6 +473,7 @@ async function load() {
     ? 'data/vision/coco64 and coco64-val are packed.'
     : 'COCO is not packed yet: python -m aksharallm.pictures coco (after downloading the three archives into data/coco/raw/).';
   await loadVideo(res);
+  await loadBounce(res);
   pc.job.render(res.jobs);
   if (res.jobs && res.jobs.running) pc.job.poll();
 }
@@ -475,6 +540,14 @@ registerTab('pictures', {
     });
     $('#pc-videos').onclick = () => pc.job.start({ kind: 'videos' });
     $('#pc-video-read').onclick = () => pc.job.start({ kind: 'video-read' });
+    $('#pc-bounce-report').onchange = (e) => showBounceReport(e.target.value);
+    $('#pc-bcompare').onclick = bounceCompare;
+    $('#pc-bounce-run').onclick = () => pc.job.start({
+      kind: 'bounce-report', checkpoint: $('#pc-bounce-gen').value,
+      guidance: Number($('#pc-bounce-g').value),
+    });
+    $('#pc-bounces').onclick = () => pc.job.start({ kind: 'bounces' });
+    $('#pc-bounce-read').onclick = () => pc.job.start({ kind: 'bounce-read', through: 'checkpoints/ae-shapes/ckpt_best.pt' });
     await load().catch((e) => flash(`pictures: ${e.message}`, 'error'));
   },
   leave() { if (pc.job) pc.job.stop(); },

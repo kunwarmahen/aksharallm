@@ -18,11 +18,12 @@ circles" and writes those integers. The rest of the chapter goes the way real im
 | G4c | real COCO photos from people's captions | own caption in the top 5 of 1,000: 18% (g1) / 60% (g3), real photos 34%, chance 0.5% | [G4c](#g4c-real-photos-built-2026-11-23) |
 | G4c, sharper | a patch discriminator beside the photo autoencoder's pixel loss | drawings keep 68% of real fine detail (was 47%); top 5 at g1 22% (p 0.005) | [Sharper photos](#sharper-photos-built-2026-11-23) |
 | G4c, larger | the same recipe at 128×128, same compression and token count | autoencoder top 5 31% (was 26%); drawings sharper but top 5 at g1 18% vs 22% (p 0.025) | [Larger photos](#larger-photos-built-2026-11-24) |
-| G5 | eight frames at once: shapes that move as the caption says | every frame right and moved the right way: 86% seen, 87% on circles moving up (never trained), motion 98–100% | [G5](#g5-moving-pictures-2026-11-25) |
+| G5 | eight frames at once: shapes that move as the caption says | every frame right and moved the right way: 86% seen, 87% on circles moving up (never trained), motion 98–100%; a 39M model 95% / 97.5% | [G5](#g5-moving-pictures-2026-11-25) |
+| G5b | bouncing shapes: six frames predicted from two, against the simulator | baselines: sliding straight on 1% of bouncing clips; the first run is training | [G5b](#g5b-bouncing-shapes-2026-11-27) |
 
-Lessons 29–37 break one piece each: the judge, guidance, the velocity, the latent's scale, a
+Lessons 29–38 break one piece each: the judge, guidance, the velocity, the latent's scale, a
 held-out phrasing, the contrastive targets, the side the padding goes on, the sign of the
-adversary, and which way is up in a picture.
+adversary, which way is up in a picture, and a judge that looks without measuring.
 
 ```mermaid
 flowchart LR
@@ -32,6 +33,7 @@ flowchart LR
     G1 --> G4["G4 text to image<br/>(G4a-c built,<br/>sharper photos)"]
     G3 --> G4
     G4 --> G5["G5 short videos<br/>of moving shapes (built)"]
+    G5 --> G5b["G5b bouncing shapes:<br/>physics from two frames (built)"]
 ```
 
 It is the audio codec of [chapter 21](21-audio.md) turned sideways: strided convolutions
@@ -1261,6 +1263,74 @@ against 0.0704. Same 180 captions × 8 clips and seeds as the first run, so ever
   soft targets: there the model was already big enough for its data; here, drawing eight frames
   at once needs more model than G4a's still pictures, which count 99% at the small size.
 
+## G5b: bouncing shapes (2026-11-27)
+
+G5's clips were fully described by their caption: "two red circles moving left" says where
+every shape goes. A **bounce** is not in a sentence. Where a shape is in frame five depends on
+where it started, how fast it was going and which walls it met, so G5b asks what a world model
+asks ([doc 25](25-world-model.md) asks it on a grid): **given the first two frames, draw the
+next six.** Frame one says where every shape is, frame two how fast and which way each is going,
+and the rest is physics the simulator wrote (`pictures/bounce.py`):
+
+* every shape has **its own velocity**, each component 2.5–5.5 pixels a frame, either sign;
+* it moves in a straight line and **reflects off the four walls** like a ball off a cushion;
+* two shapes never meet (a start whose paths would bring them within two radii is redrawn), so
+  the only physics is walls;
+* no shape bounces **between the two given frames**, or the displacement they show would lie
+  about its velocity. A first version allowed it, and the `straight on` baseline then got only 75%
+  of the clips that do not bounce later, because the two frames did not say what they seemed to.
+
+91% of clips bounce at least once in the six frames to be predicted. Held out of training:
+purple triangles, and **circles bouncing off the top wall** (circles bounce off the other three,
+squares and triangles off the top).
+
+```mermaid
+flowchart LR
+    S["start + velocities<br/>(seeded)"] --> P["trajectory: straight lines,<br/>reflected at the walls"]
+    P --> R["render 8 frames"]
+    R --> C["frames 1-2<br/>given, clean"]
+    C --> M["flow model draws<br/>frames 3-8"]
+    M --> J["reader + every shape<br/>within 2 px of the physics"]
+    P --> J
+```
+
+**The model** is the 39M G5 model, the size that counted, with one key: `flow.context_frames:
+2`. The given frames enter the sequence clean (the real latent, not noise), carry a "given"
+embedding beside the frame embedding, are held fixed through every Euler step while drawing,
+and carry **no loss**, so all of the training signal is prediction.
+
+**The judge knows the answer.** For each predicted frame the still reader must read the right
+count, colour and shape, and every drawn shape's centre must be within **2 pixels** of the true
+clip's (best of every pairing of drawn to true shapes). A clip is right only if all six frames
+are. The test set is fixed (`test_set`: 900 clips training could have shown, 120 of each held-out
+group, seeds far from the corpus's), so every report pairs clip by clip. Positive control: the
+true clips score 100%, and so do the true clips through `ae-shapes` (worst centre error 0.31 px).
+
+**Two baselines say what a number means**, computed from the physics on the same clips:
+
+| baseline | seen | seen, bouncing | seen, not bouncing | circles off the top |
+|---|---|---|---|---|
+| **straight on**: the velocity of frames 1–2, never reflected | 9.8% | 1.1% | 100% | 0% |
+| **frozen**: frame 2 repeated | 0% | 0% | 0% | 0% |
+
+A model that has learned to slide shapes along scores about `straight on`; one that has learned
+the bounce beats it on exactly the 91% of clips where something bounces.
+
+```bash
+python -m aksharallm.pictures bounces                                   # data/vision/bounce48k (~5 min)
+python -m aksharallm.pictures bounce-read --through ae-shapes           # judge, baselines, ceiling
+python -m aksharallm.pictures video-latents ae-shapes --corpus data/vision/bounce48k --device cuda
+scripts/audio.sh flow-bounce-shapes                                     # 30k steps, ~2.7 h
+python -m aksharallm.pictures bounce-report flow-bounce-shapes          # 1,140 clips, paired
+python -m aksharallm.pictures bounce-compare A.json B.json
+```
+
+In the portal: Pictures → **Bouncing shapes (G5b)**: reports with the true-above-drawn gallery,
+the baselines beside each row, paired compare, and the corpus, judge and report jobs.
+
+The first run (`flow-bounce-shapes`, 30,000 steps) is training as this is written; its
+result goes here.
+
 ## Traps to keep
 
 1. **A score that borrows a name it does not earn.** There is no FID here: FID needs a
@@ -1310,7 +1380,8 @@ against 0.0704. Same 180 captions × 8 clips and seeds as the first run, so ever
 | 20 | [`pictures/measure.py`](../aksharallm/pictures/measure.py) → `shrink` · [`pictures/clip.py`](../aksharallm/pictures/clip.py) → `picture_vectors` | larger photos: a 128-px drawing shrunk by the same area filter the 64-px corpus was packed with, before the 64-px judge sees it |
 | 21 | [`pictures/adversarial.py`](../aksharallm/pictures/adversarial.py) → `PatchDiscriminator`, `d_loss`, `g_loss`, `adaptive_weight` · [`measure.py`](../aksharallm/pictures/measure.py) → `sharpness` · [`photos.py`](../aksharallm/pictures/photos.py) → `recon_report`, `through` | sharper photos: the discriminator beside the pixel loss, its late start and adaptive weight in `train_ae.py`, and the fine-detail measure that says whether it worked |
 | 22 | [`pictures/video.py`](../aksharallm/pictures/video.py) → `render_clip`, `motion_of`, `judge_clip`, `encode_video_latents` · [`flow.py`](../aksharallm/pictures/flow.py) → `FlowModel.forward` (5-D input, `frame_emb`) | G5: the clip corpus as descriptions and seeds, the judge on every frame plus the centre's motion, every frame to the latent, and the flow model over eight frames in one sequence |
-| 23 | [`portal/pictures.py`](../aksharallm/portal/pictures.py) · [`static/js/pictures.js`](../aksharallm/portal/static/js/pictures.js) | the Pictures tab: reports with the gallery inlined (paths re-checked to sit inside `logs/pictures/`), compare, inline Draw, jobs through `portal/jobs.py` |
+| 23 | [`pictures/bounce.py`](../aksharallm/pictures/bounce.py) → `trajectory`, `state_of`, `judge`, `baseline` · [`flow.py`](../aksharallm/pictures/flow.py) → `flow_loss`, `sample` (`context_frames`) | G5b: the physics and its one rule about the given frames, the judge against the simulator, the two baselines, and the given frames held clean, fixed and loss-free |
+| 24 | [`portal/pictures.py`](../aksharallm/portal/pictures.py) · [`static/js/pictures.js`](../aksharallm/portal/static/js/pictures.js) | the Pictures tab: reports with the gallery inlined (paths re-checked to sit inside `logs/pictures/`), compare, inline Draw, jobs through `portal/jobs.py` |
 
 Tests: `tests/test_pictures.py`. They cover the reader on every count × colour × shape, the
 reader seeing blur and recolouring, the codebook prefix ignoring later codebooks, batch
@@ -1368,6 +1439,20 @@ mutants were checked red: "up" read as "down", a judge reading one frame, paths 
 travel, the frame embedding dropped, the seed check removed, statistics over every clip, the
 loss's time shaped for pictures only, the held-out phrasing used in training, and the corpus
 kind not saying "videos". The bigger model's config is pinned to differ from the first only in the transformer's size. [Lesson 37](lessons/37-motion.md) turns the picture upside down.
+
+G5b adds `tests/test_bounce.py` (11): a wall reflects a shape (the top wall is the low row) and
+the other axis keeps its speed; the true clips score 100% and the baselines are right exactly
+where they should be; a drawing that slides on through the wall, judged from its pixels, agrees
+with the position-only baseline clip by clip and fails nearly every clip that bounces; the
+corpus holds neither held-out group and never bounces between the given frames; the test set is
+fixed; the given frames are held fixed while drawing and carry no loss; a model that draws every
+frame builds no "given" embedding; reports pair only on the same clips; the config is the bigger
+G5 model with given frames and nothing else; and the portal lists and pairs bounce reports.
+Eight mutants went red (top and bottom swapped, a judge that ignores positions, bounces allowed
+between the given frames, a baseline a frame late, the given frames not held, a loss on them, the
+embedding always built, the corpus keeping held-out clips, the compare not routed). One
+survivor was an equivalent check and was removed. [Lesson 38](lessons/38-physics.md) makes the
+judge look without measuring.
 
 G4b adds `tests/test_clip.py` (13): the reader on every scene and on a wrong size and place,
 a corpus that never draws its held-out combinations, scene captions round-tripping while shapes

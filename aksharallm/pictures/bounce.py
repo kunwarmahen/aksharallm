@@ -1,0 +1,382 @@
+"""G5b: bouncing shapes. Physics, predicted from two frames and judged against the simulator.
+
+G5 drew a clip from its caption alone: "two red circles moving left" says everything about the
+clip that matters, so the model only had to draw what the sentence named. A bouncing shape
+is different. Where it is in frame five depends on where it started, how fast it was going and
+which walls it met on the way, and none of that is in a sentence. So G5b asks the question a
+world model asks (`world/` asks it on a grid, docs/25): **given the first two frames, draw the
+next six.** The first frame says where every shape is, the second how fast and which way it is
+going, and the rest is physics: straight lines at constant speed, reflected off the walls.
+
+**The corpus** (`bounce_corpus`) is G5's clip corpus with one new kind of motion, `bounce`.
+Every shape has its own velocity (each component 2.5–5.5 pixels a frame, either sign), moves in
+a straight line, and reflects off the four walls like a ball off a cushion (`trajectory`). Two
+shapes never meet: a start whose paths would bring two shapes within two radii is redrawn, so
+the only physics is walls. Stored as descriptions and seeds, rendered on demand, exactly as G5.
+
+**Two things are held out of training** (`held_out`): purple triangles, as in every still step,
+and **a circle bouncing off the top wall**. Training shows circles bouncing off the bottom, the
+left and the right, and squares and triangles bouncing off the top; a model that has learned
+"reflect at a wall" rather than a lookup of what each shape did where puts the two together.
+
+**The judge** knows the answer, because the simulator wrote it. For each of the six predicted
+frames: the still-picture reader must read the right count, colour and shape, and every drawn
+shape must be within `TOL` pixels of where the physics put it (blob centres matched to the true
+clip's blob centres, best of every pairing). A clip is right only if all six frames are. The
+positive control is the true clip against itself (error 0) and the true clip through the
+autoencoder (the ceiling of anything drawn in its latent).
+
+**Two baselines say what the number means.** `straight on`: each shape keeps the velocity the
+first two frames show and never bounces, which is right on every clip with no bounce in the
+predicted frames and wrong where the physics matters. `frozen`: the second frame repeated. A
+model that has learned the bounce beats `straight on` on exactly the clips that bounce.
+
+```mermaid
+flowchart LR
+    S["start + velocities<br/>(seeded)"] --> P["trajectory:<br/>straight lines,<br/>reflected at walls"]
+    P --> R["render 8 frames"]
+    R --> C["frames 1-2<br/>(given)"]
+    C --> M["flow model draws<br/>frames 3-8"]
+    M --> J["reader + positions<br/>against the simulator"]
+    P --> J
+```
+
+Read with: docs/26-pictures.md -- the chapter this implements; it ends with the order to read
+these files in.
+"""
+
+from __future__ import annotations
+
+import itertools
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from ..vision.image import _RENDER, COLOURS, IMAGE_SIZE, NUMBERS, SHAPES
+from .reader import BACKGROUND, MIN_AREA, blobs, foreground, read
+from .video import FRAMES, MARGIN, MAX_COUNT, RADIUS, VideoManifest, strip, write_gif
+
+#: Frames shown to the model; it draws the rest.
+CONTEXT = 2
+#: Speed per axis, pixels a frame (either sign): over seven steps a shape crosses 17-38 pixels
+#: of a 48-pixel box on each axis, so a bounce happens in most clips and not in all.
+SPEED = (2.5, 5.5)
+#: How far (pixels) a drawn shape may be from where the physics put it. The autoencoder alone
+#: moves a centre by well under a pixel (`pictures bounce-read --through`).
+TOL = 2.0
+WALLS = ("top", "bottom", "left", "right")
+
+
+def _lo_hi(size: int = IMAGE_SIZE) -> tuple[float, float]:
+    """The box a centre stays in: a shape's edge touches the wall MARGIN pixels in."""
+    return RADIUS + MARGIN, size - 1 - RADIUS - MARGIN
+
+
+def start_state(count: int, seed: int, size: int = IMAGE_SIZE) -> tuple[np.ndarray, np.ndarray]:
+    """`(count, 2)` starting centres and velocities `(dy, dx)`, seeded."""
+    rng = np.random.default_rng(seed)
+    lo, hi = _lo_hi(size)
+    p = np.stack([rng.uniform(lo, hi, count), rng.uniform(lo, hi, count)], 1)
+    v = rng.uniform(*SPEED, (count, 2)) * rng.choice([-1.0, 1.0], (count, 2))
+    return p, v
+
+
+def trajectory(p0: np.ndarray, v0: np.ndarray, size: int = IMAGE_SIZE,
+               frames: int = FRAMES) -> tuple[np.ndarray, list[tuple[int, int, str]]]:
+    """`(frames, count, 2)` centres, and every bounce as `(frame, shape, wall)`: the frame is
+    the first one drawn after the reflection. Straight lines, constant speed, mirror at walls.
+    Rows grow downwards, so the top wall is the low row bound."""
+    lo, hi = _lo_hi(size)
+    p, v = p0.astype(float).copy(), v0.astype(float).copy()
+    out, events = [p.copy()], []
+    for t in range(1, frames):
+        p = p + v
+        for i in range(len(p)):
+            for ax, (lw, hw) in enumerate((("top", "bottom"), ("left", "right"))):
+                if p[i, ax] < lo:
+                    p[i, ax], v[i, ax] = 2 * lo - p[i, ax], -v[i, ax]
+                    events.append((t, i, lw))
+                elif p[i, ax] > hi:
+                    p[i, ax], v[i, ax] = 2 * hi - p[i, ax], -v[i, ax]
+                    events.append((t, i, hw))
+        out.append(p.copy())
+    return np.stack(out), events
+
+
+def _apart(path: np.ndarray) -> bool:
+    """No two shapes closer than two radii plus margins in any frame (so blobs never touch)."""
+    n = path.shape[1]
+    if n < 2:
+        return True
+    d = np.sqrt(((path[:, :, None] - path[:, None]) ** 2).sum(-1)) + np.eye(n)[None] * 1e9
+    return float(d.min()) >= 2 * RADIUS + 2 * MARGIN + 2
+
+
+def state_of(fact: dict, seed: int, size: int = IMAGE_SIZE):
+    """The clip's physics: the first start from `seed` onwards whose shapes never meet and
+    do not bounce between the two given frames (so those frames show every velocity exactly:
+    a reflection between them would make the displacement lie about it). Returns `(path,
+    events, seed_used)`; the corpus stores `seed_used`, so this is exact."""
+    for s in range(seed, seed + 10_000):
+        path, events = trajectory(*start_state(fact["count"], s, size), size)
+        if _apart(path) and not any(t < CONTEXT for t, _, _ in events):
+            return path, events, s
+    raise RuntimeError(f"could not place {fact} (seed {seed})")
+
+
+def render_bounce(fact: dict, seed: int, size: int = IMAGE_SIZE) -> np.ndarray:
+    """`(FRAMES, size, size, 3)` uint8: the shapes along their trajectory. `seed` must be one
+    `state_of` accepted (the corpus stores those)."""
+    path, _ = trajectory(*start_state(fact["count"], seed, size), size)
+    out = np.full((FRAMES, size, size, 3), BACKGROUND, dtype=np.uint8)
+    for t in range(FRAMES):
+        for cy, cx in path[t]:
+            out[t][_RENDER[fact["shape"]](size, cy, cx, RADIUS)] = COLOURS[fact["colour"]]
+    return out
+
+
+# ---- facts, held out, captions -----------------------------------------------------------
+
+def all_facts() -> list[dict]:
+    """3 counts x 5 colours x 3 shapes = 45 descriptions, each with motion "bounce"."""
+    return [{"count": n, "colour": c, "shape": s, "motion": "bounce"}
+            for s in SHAPES for c in COLOURS for n in range(1, MAX_COUNT + 1)]
+
+
+def held_out(fact: dict, events=None) -> str | None:
+    """"purple triangles", "circles off the top" (a circle that meets the top wall anywhere in
+    the clip) or None."""
+    if (fact["colour"], fact["shape"]) == ("purple", "triangle"):
+        return "purple triangles"
+    if fact["shape"] == "circle" and events and any(w == "top" for _, _, w in events):
+        return "circles off the top"
+    return None
+
+
+GROUPS = ("purple triangles", "circles off the top")
+
+
+def _things(f: dict) -> str:
+    return f"{NUMBERS[f['count'] - 1]} {f['colour']} {f['shape']}" + ("" if f["count"] == 1 else "s")
+
+
+#: Phrasings used in training (the first is the canonical caption).
+TRAIN = {
+    "canonical": lambda f: f"{_things(f)} bouncing",
+    "video_of": lambda f: f"a video of {_things(f)} bouncing",
+    "around": lambda f: f"{_things(f)} bouncing around",
+}
+
+
+def phrase(f: dict, name: str = "canonical") -> str:
+    return TRAIN[name](f)
+
+
+def bounces_in_prediction(events) -> bool:
+    """Does any shape bounce in the frames the model has to draw (not the two it is shown)?"""
+    return any(t >= CONTEXT for t, _, _ in events)
+
+
+def bounce_corpus(out_dir: str | Path, *, n_clips: int = 48000, seed: int = 0,
+                  progress=print) -> VideoManifest:
+    """`n_clips` bouncing clips (description + seed), skipping both held-out things."""
+    rng = np.random.default_rng(seed)
+    facts, seeds, i = [], [], 0
+    while len(facts) < n_clips:
+        i += 1
+        f = {"count": int(rng.integers(1, MAX_COUNT + 1)), "colour": str(rng.choice(list(COLOURS))),
+             "shape": str(rng.choice(SHAPES)), "motion": "bounce"}
+        _, events, s = state_of(f, seed * 1_000_003 + i * 100)
+        if held_out(f, events):
+            continue
+        facts.append(f)
+        seeds.append(s)
+    man = VideoManifest(size=IMAGE_SIZE, frames=FRAMES, facts=facts, seeds=seeds,
+                        captions=[phrase(f) for f in facts],
+                        built=time.strftime("%Y-%m-%d %H:%M:%S"))
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    man.save(out / "manifest.json")
+    if progress:
+        progress(f"{n_clips:,} bouncing clips of {FRAMES} frames, holding out "
+                 f"{' and '.join(GROUPS)} -> {out}/manifest.json (pixels rendered on demand)")
+    return man
+
+
+def test_set(n_seen: int = 900, n_each: int = 120, seed: int = 7) -> list[dict]:
+    """The clips every report draws: `n_seen` that training could have shown, and `n_each` of
+    each held-out group. A circle's top bounce always falls in a PREDICTED frame, because
+    `state_of` allows no bounce between the two given ones. Seeds are far from
+    the corpus's, and the list is the same every time."""
+    rng = np.random.default_rng(seed)
+    want = {"seen": n_seen, **{g: n_each for g in GROUPS}}
+    got = {g: [] for g in want}
+    i = 0
+    while any(len(got[g]) < want[g] for g in want):
+        i += 1
+        if i > 200 * sum(want.values()):
+            raise RuntimeError(f"test_set: after {i:,} draws still short of {want} (got "
+                               f"{ {g: len(v) for g, v in got.items()} }); the physics or the "
+                               "held-out rule cannot produce one of the groups")
+        g_try = list(want)[i % 3]
+        f = {"count": int(rng.integers(1, MAX_COUNT + 1)), "colour": str(rng.choice(list(COLOURS))),
+             "shape": str(rng.choice(SHAPES)), "motion": "bounce"}
+        if g_try == "purple triangles":
+            f["colour"], f["shape"] = "purple", "triangle"
+        elif g_try == "circles off the top":
+            f["shape"] = "circle"
+        _, events, s = state_of(f, 900_000_007 + i * 100)
+        g = held_out(f, events) or "seen"     # (state_of allows no bounce before frame 3)
+        if g == g_try and len(got[g]) < want[g]:
+            got[g].append({"fact": f, "seed": s, "group": g,
+                           "bounces": bounces_in_prediction(events)})
+    return [c for g in want for c in got[g]]
+
+
+# ---- judging -----------------------------------------------------------------------------
+
+def centres(img: np.ndarray) -> np.ndarray:
+    """`(n, 2)` centres of every shape blob (at least MIN_AREA pixels)."""
+    big = [b for b in blobs(foreground(img)) if len(b) >= MIN_AREA]
+    return np.stack([b.mean(0) for b in big]) if big else np.zeros((0, 2))
+
+
+def position_error(drawn: np.ndarray, true: np.ndarray) -> float:
+    """Worst distance between drawn and true centres, best of every pairing; inf when the
+    numbers differ (a lost or an extra shape has no position to be right about)."""
+    if len(drawn) != len(true):
+        return float("inf")
+    if len(true) == 0:
+        return 0.0
+    return float(min(max(np.linalg.norm(drawn[list(p)] - true, axis=1))
+                     for p in itertools.permutations(range(len(true)))))
+
+
+def judge(drawn: np.ndarray, true: np.ndarray, fact: dict) -> dict:
+    """A drawn clip against the true one, on the predicted frames only."""
+    per, errs = [], []
+    for t in range(CONTEXT, FRAMES):
+        r = read(drawn[t])
+        per.append(all(r[k] == fact[k] for k in ("count", "colour", "shape")))
+        errs.append(position_error(centres(drawn[t]), centres(true[t])))
+    worst = max(errs)
+    return {"looks": all(per), "where": worst <= TOL, "all": all(per) and worst <= TOL,
+            "error": worst if np.isfinite(worst) else None,
+            "mean_error": float(np.mean([e for e in errs if np.isfinite(e)])) if any(
+                np.isfinite(e) for e in errs) else None}
+
+
+def baseline(fact: dict, seed: int, kind: str) -> bool:
+    """Is a no-model guess within TOL in every predicted frame? `straight on`: the velocity of
+    frames 1-2, never reflected. `frozen`: frame 2 forever. Positions only (it draws nothing)."""
+    path, _ = trajectory(*start_state(fact["count"], seed))
+    v = path[1] - path[0]
+    for t in range(CONTEXT, FRAMES):
+        guess = path[1] + v * (t - 1) if kind == "straight on" else path[1]
+        if max(np.linalg.norm(guess - path[t], axis=1)) > TOL:
+            return False
+    return True
+
+
+def score(items: list[dict], drawn: np.ndarray, true: np.ndarray) -> dict:
+    """Shares over each group, the seen clips split by whether they bounce in the predicted
+    frames, both baselines on the same clips, and the per-clip string that pairs reports."""
+    rows = [judge(d, t, it["fact"]) for d, t, it in zip(drawn, true, items)]
+    base = {k: [baseline(it["fact"], it["seed"], k) for it in items] for k in ("straight on", "frozen")}
+
+    def share(sel):
+        idx = [i for i, it in enumerate(items) if sel(it)]
+        if not idx:
+            return None
+        errs = [rows[i]["error"] for i in idx if rows[i]["error"] is not None]
+        return {"n": len(idx), "all": float(np.mean([rows[i]["all"] for i in idx])),
+                "looks": float(np.mean([rows[i]["looks"] for i in idx])),
+                "where": float(np.mean([rows[i]["where"] for i in idx])),
+                "median_error": float(np.median(errs)) if errs else None,
+                **{k: float(np.mean([base[k][i] for i in idx])) for k in base}}
+    out = {"seen": share(lambda it: it["group"] == "seen"),
+           "seen_bouncing": share(lambda it: it["group"] == "seen" and it["bounces"]),
+           "seen_straight": share(lambda it: it["group"] == "seen" and not it["bounces"]),
+           "held_out": {g: share(lambda it, g=g: it["group"] == g) for g in GROUPS},
+           "correct": "".join("1" if r["all"] else "0" for r in rows)}
+    return out
+
+
+# ---- drawing and reports -----------------------------------------------------------------
+
+@torch.no_grad()
+def context_latents(coder, clips: np.ndarray, fc, device="cpu") -> torch.Tensor:
+    """The first CONTEXT frames of true clips -> the normalised latent the model is given."""
+    from ..vision.image import to_tensor
+    from .latents import picture_latent, stats_tensors
+    n = clips.shape[0]
+    x = torch.from_numpy(to_tensor(clips[:, :fc.context_frames].reshape(-1, *clips.shape[2:])))
+    z = picture_latent(coder, x.to(device)).float()
+    m, s = stats_tensors(fc.latent_mean, fc.latent_std, device)
+    z = (z - m) / s
+    return z.reshape(n, fc.context_frames, *z.shape[1:])
+
+
+def draw_from(model, tokenizer, items: list[dict], *, guidance: float = 1.0, seed: int = 0,
+              steps: int | None = None, device: str = "cpu", batch: int = 32,
+              phrasing: str = "canonical") -> tuple[np.ndarray, np.ndarray]:
+    """Each item's true clip, and the model's: its first two frames given, the rest drawn."""
+    from .flow import draw
+    true = np.stack([render_bounce(it["fact"], it["seed"]) for it in items])
+    out = []
+    for i in range(0, len(items), batch):
+        ctx = context_latents(tokenizer, true[i:i + batch], model.fc, device)
+        out.append(draw(model, [phrase(it["fact"], phrasing) for it in items[i:i + batch]],
+                        guidance=guidance, steps=steps, seed=seed + i, device=device,
+                        tokenizer=tokenizer, batch=batch, context=ctx))
+    return true, np.concatenate(out)
+
+
+def report(model, tokenizer, *, n_seen: int = 900, n_each: int = 120, guidance: float = 1.0,
+           steps: int | None = None, seed: int = 0, device: str = "cpu",
+           batch: int = 32) -> tuple[dict, np.ndarray, np.ndarray]:
+    """Draw the test set once and judge it. Returns (report, true clips, drawn clips)."""
+    items = test_set(n_seen, n_each)
+    t0 = time.time()
+    true, drawn = draw_from(model, tokenizer, items, guidance=guidance, seed=seed, steps=steps,
+                            device=device, batch=batch)
+    r = score(items, drawn, true)
+    r.update({"items": items, "guidance": guidance, "steps": steps, "seed": seed,
+              "tol": TOL, "context": CONTEXT, "seconds": round(time.time() - t0, 1)})
+    return r, true, drawn
+
+
+def gallery(true: np.ndarray, drawn: np.ndarray, rep: dict, stem: Path) -> list[str]:
+    """Beside the report: a still of true-above-drawn pairs for bouncing clips of each group,
+    and a GIF of drawn clips."""
+    from ..vision.image import write_png
+    items = rep["items"]
+    stem.parent.mkdir(parents=True, exist_ok=True)
+    pick = []
+    for g in ("seen", *GROUPS):
+        pick += [i for i, it in enumerate(items) if it["group"] == g and it["bounces"]][:4]
+    pairs = np.stack([x for i in pick for x in (true[i], drawn[i])])
+    write_png(f"{stem}-pairs.png", strip(pairs, scale=2))
+    write_gif(f"{stem}-drawn.gif", drawn[pick], cols=4)
+    return [f"{stem.name}-pairs.png", f"{stem.name}-drawn.gif"]
+
+
+def compare(a: dict, b: dict) -> dict:
+    """Two bounce reports paired clip by clip (same test set and seed)."""
+    from ..eval.versus import sign_test
+    if a["items"] != b["items"] or a.get("seed") != b.get("seed"):
+        raise ValueError("the reports drew different clips or seeds; they cannot be paired")
+    out = {}
+    groups = {"seen": lambda it: it["group"] == "seen",
+              "seen, bouncing": lambda it: it["group"] == "seen" and it["bounces"],
+              **{g: (lambda it, g=g: it["group"] == g) for g in GROUPS}}
+    for name, sel in groups.items():
+        idx = [i for i, it in enumerate(a["items"]) if sel(it)]
+        ca, cb = [a["correct"][i] for i in idx], [b["correct"][i] for i in idx]
+        b_only = sum(u == "0" and v == "1" for u, v in zip(ca, cb))
+        a_only = sum(u == "1" and v == "0" for u, v in zip(ca, cb))
+        out[name] = {"n": len(idx), "a": ca.count("1") / len(idx), "b": cb.count("1") / len(idx),
+                     "b_only": b_only, "a_only": a_only, "p": sign_test(b_only, a_only)}
+    return out
