@@ -1397,7 +1397,41 @@ python -m aksharallm.pictures bounce-compare logs/pictures/bounce-flow-bounce-sh
     logs/pictures/bounce-flow-bounce-shapes3-step29999-g1.json
 ```
 
-The run is training as this is written; its result goes here.
+**Measured (2026-11-28):** `flow-bounce-shapes3`, 30k steps in 2 h 40 min (val 0.0678 against
+0.0692), the same 1,140 clips judged on frames 4-8 at guidance 1, paired clip by clip:
+
+| clips | two given | three given | three only / two only | p |
+|---|---|---|---|---|
+| seen (900) | 20.0% | **74.2%** | 498 / 10 | 7e-133 |
+| · bouncing in frames 4-8 (785) | 17.6% | **71.3%** | 432 / 10 | 1e-113 |
+| · not bouncing (115) | | **93.9%** (straight on 68.7%) | | |
+| held out: purple triangles | 13.3% | **70.8%** | 70 / 1 | 6e-20 |
+| held out: circles off the top | 17.5% | **82.5%** | 80 / 2 | 1e-21 |
+
+Within 1/2/3/4 px, seen: 3.3/20.0/47.0/71.7% → **20.4/74.2/96.7/98.9%**. Shapes look right
+99.9%.
+
+**It is the speed, not the shorter horizon.** The three-frame model predicts one frame fewer, so
+compare the error by *frames ahead of the last given frame* (seen, median px):
+
+| frames ahead | 1 | 2 | 3 | 4 | 5 | 6 |
+|---|---|---|---|---|---|---|
+| two given | 0.71 | 1.12 | 1.58 | 2.06 | 2.51 | 3.04 |
+| three given | 0.52 | 0.74 | 1.00 | 1.12 | 1.41 | |
+
+The two-frame error grows by ~0.46 px a frame, the three-frame error by ~0.22: a second velocity
+reading halves the speed error, which is what a misread speed predicts and a missed bounce would
+not. It now beats sliding straight on even on the clips that never bounce (93.9% vs 68.7%), where
+straight on is the exact physics until the drawn shapes drift. The held-out combinations gain as
+much as the seen ones. What is left is ~0.3 px of drift per frame: 20% of clips stay within
+**1 px** in every frame.
+
+![true clips above, drawn below, three given frames](img/flow-bounce-shapes3.png)
+
+A pairing bug found reading it: `bounce-compare` split the "bouncing" row by each item's stored
+flag, which is for the corpus's own frames 3-8, so judged from frame 4 it counted 821 clips where
+the report counted 785. It now recomputes the bounce for the frames judged (`bounces_from`), and
+its refusal names the 1-based frame `--judge-from` takes. Both pinned by tests, both mutants red.
 
 ## Traps to keep
 
@@ -1508,14 +1542,14 @@ travel, the frame embedding dropped, the seed check removed, statistics over eve
 loss's time shaped for pictures only, the held-out phrasing used in training, and the corpus
 kind not saying "videos". The bigger model's config is pinned to differ from the first only in the transformer's size. [Lesson 37](lessons/37-motion.md) turns the picture upside down.
 
-G5b adds `tests/test_bounce.py` (17): a wall reflects a shape (the top wall is the low row) and
+G5b adds `tests/test_bounce.py` (18): a wall reflects a shape (the top wall is the low row) and
 the other axis keeps its speed; the true clips score 100% and the baselines are right exactly
 where they should be; a drawing that slides on through the wall, judged from its pixels, agrees
 with the position-only baseline clip by clip and fails nearly every clip that bounces; the
 corpus holds neither held-out group and never bounces between the given frames; the test set is
 fixed; the given frames are held fixed while drawing and carry no loss; a model that draws every
 frame builds no "given" embedding; reports pair only on the same clips; the config is the bigger
-G5 model with given frames and nothing else; the portal lists and pairs bounce reports; the tolerance curve agrees with the verdict at 2 px and only loosens; and, for three given frames, the guess reads the last two given frames, a frame before the judged ones never counts, a given frame can never be judged, reports judged from different frames do not pair, and the three-frame config changes one key.
+G5 model with given frames and nothing else; the portal lists and pairs bounce reports; the tolerance curve agrees with the verdict at 2 px and only loosens; and, for three given frames, the guess reads the last two given frames, a frame before the judged ones never counts, a given frame can never be judged, reports judged from different frames do not pair, a paired bouncing row counts bounces in the judged frames, and the three-frame config changes one key.
 Eight mutants went red (top and bottom swapped, a judge that ignores positions, bounces allowed
 between the given frames, a baseline a frame late, the given frames not held, a loss on them, the
 embedding always built, the corpus keeping held-out clips, the compare not routed). One

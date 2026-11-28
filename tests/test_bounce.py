@@ -221,9 +221,20 @@ def test_three_given_frames_move_the_baselines_and_the_judged_frames_with_them()
 def test_reports_judged_on_different_frames_do_not_pair():
     items = B.test_set(n_seen=6, n_each=2)
     a = {"items": items, "seed": 0, "correct": "1" * 10, "context": 2, "judged_from": 2}
-    with pytest.raises(ValueError, match="judge-from 3"):
+    with pytest.raises(ValueError, match="judge-from 4"):
         B.compare(a, a | {"context": 3, "judged_from": 3})
     B.compare(a | {"judged_from": 3}, a | {"context": 3, "judged_from": 3})
+
+
+def test_a_paired_bouncing_row_counts_bounces_in_the_judged_frames():
+    # The stored `bounces` flag is for frames 3-8; judged from frame 4, a clip whose only
+    # bounce falls between frames 2 and 3 no longer bounces, and the row must not count it.
+    items = B.test_set(n_seen=60, n_each=1)
+    seen = [it for it in items if it["group"] == "seen"]
+    from4 = sum(B.bounces_from(it, 3) for it in seen)
+    assert from4 != sum(bool(it["bounces"]) for it in seen)     # the test can tell them apart
+    r = {"items": items, "seed": 0, "correct": "1" * len(items), "context": 3, "judged_from": 3}
+    assert B.compare(r, r)["seen, bouncing"]["n"] == from4
 
 
 def test_the_three_frame_model_changes_one_key():

@@ -294,6 +294,14 @@ def baseline(fact: dict, seed: int, kind: str, given: int = CONTEXT,
     return True
 
 
+def bounces_from(item: dict, start: int) -> bool:
+    """Whether this clip bounces in the frames judged from `start` on. Recomputed from the
+    simulator, never read from the item: an item's stored `bounces` is for the corpus's own
+    two given frames, and a clip judged from frame 4 can bounce only between frames 2 and 3."""
+    return bounces_in_prediction(trajectory(*start_state(item["fact"]["count"], item["seed"]))[1],
+                                 start)
+
+
 def score(items: list[dict], drawn: np.ndarray, true: np.ndarray, given: int = CONTEXT,
           start: int | None = None) -> dict:
     """Shares over each group, the seen clips split by whether they bounce in the judged
@@ -306,8 +314,7 @@ def score(items: list[dict], drawn: np.ndarray, true: np.ndarray, given: int = C
     rows = [judge(d, t, it["fact"], start) for d, t, it in zip(drawn, true, items)]
     base = {k: [baseline(it["fact"], it["seed"], k, given, start) for it in items]
             for k in ("straight on", "frozen")}
-    bounced = [bounces_in_prediction(trajectory(*start_state(it["fact"]["count"], it["seed"]))[1],
-                                     start) for it in items]
+    bounced = [bounces_from(it, start) for it in items]
 
     judged = [it | {"bounces": b} for it, b in zip(items, bounced)]     # bounce in judged frames
 
@@ -412,13 +419,14 @@ def compare(a: dict, b: dict) -> dict:
     fa, fb = (r.get("judged_from", r.get("context", CONTEXT)) for r in (a, b))
     if fa != fb:
         raise ValueError(f"the reports judged different frames (from frame {fa + 1} vs {fb + 1}); "
-                         f"re-run one with --judge-from {max(fa, fb)}")
+                         f"re-run one with --judge-from {max(fa, fb) + 1}")
     out = {}
+    bounced = [bounces_from(it, fa) for it in a["items"]]
     groups = {"seen": lambda it: it["group"] == "seen",
-              "seen, bouncing": lambda it: it["group"] == "seen" and it["bounces"],
+              "seen, bouncing": lambda it: it["group"] == "seen" and bounced[it["_i"]],
               **{g: (lambda it, g=g: it["group"] == g) for g in GROUPS}}
     for name, sel in groups.items():
-        idx = [i for i, it in enumerate(a["items"]) if sel(it)]
+        idx = [i for i, it in enumerate(a["items"]) if sel(it | {"_i": i})]
         ca, cb = [a["correct"][i] for i in idx], [b["correct"][i] for i in idx]
         b_only = sum(u == "0" and v == "1" for u, v in zip(ca, cb))
         a_only = sum(u == "1" and v == "0" for u, v in zip(ca, cb))
