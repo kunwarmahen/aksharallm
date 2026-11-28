@@ -19,7 +19,7 @@ circles" and writes those integers. The rest of the chapter goes the way real im
 | G4c, sharper | a patch discriminator beside the photo autoencoder's pixel loss | drawings keep 68% of real fine detail (was 47%); top 5 at g1 22% (p 0.005) | [Sharper photos](#sharper-photos-built-2026-11-23) |
 | G4c, larger | the same recipe at 128×128, same compression and token count | autoencoder top 5 31% (was 26%); drawings sharper but top 5 at g1 18% vs 22% (p 0.025) | [Larger photos](#larger-photos-built-2026-11-24) |
 | G5 | eight frames at once: shapes that move as the caption says | every frame right and moved the right way: 86% seen, 87% on circles moving up (never trained), motion 98–100%; a 39M model 95% / 97.5% | [G5](#g5-moving-pictures-2026-11-25) |
-| G5b | bouncing shapes: six frames predicted from two, against the simulator | baselines: sliding straight on 1% of bouncing clips; the first run is training | [G5b](#g5b-bouncing-shapes-2026-11-27) |
+| G5b | bouncing shapes: six frames predicted from two, against the simulator | bounces learned (drift 3 px by frame 8, bouncing or not, vs straight on's 36); 20% of seen clips within 2 px in every frame, 72% within 4 | [G5b](#g5b-bouncing-shapes-2026-11-27) |
 
 Lessons 29–38 break one piece each: the judge, guidance, the velocity, the latent's scale, a
 held-out phrasing, the contrastive targets, the side the padding goes on, the sign of the
@@ -1328,8 +1328,46 @@ python -m aksharallm.pictures bounce-compare A.json B.json
 In the portal: Pictures → **Bouncing shapes (G5b)**: reports with the true-above-drawn gallery,
 the baselines beside each row, paired compare, and the corpus, judge and report jobs.
 
-The first run (`flow-bounce-shapes`, 30,000 steps) is training as this is written; its
-result goes here.
+### Measured: the bounce is learned, the speed is not read exactly
+
+`flow-bounce-shapes`: 39M, 30,000 steps in 2 h 40 min (0.32 s/step), val 0.0692. All 1,140 test
+clips, the first 2 frames given, guidance 1:
+
+| clips | n | looks right | **all** (within 2 px) | within 1 / 3 / 4 px | straight on | frozen |
+|---|---|---|---|---|---|---|
+| seen | 900 | 99.6% | **20.0%** | 3.3 / 47.0 / 71.7% | 9.8% | 0% |
+| · bouncing | 821 | 99.5% | 18.0% | 2.4 / 44.3 / 69.9% | 1.1% | 0% |
+| · not bouncing | 79 | 100% | 40.5% | 12.7 / 74.7 / 89.9% | **100%** | 0% |
+| held out: purple triangles | 120 | 98.3% | 13.3% | 0.8 / 34.2 / 59.2% | 10.0% | 0% |
+| held out: circles off the top | 120 | 99.2% | 17.5% | 2.5 / 47.5 / 72.5% | 0% | 0% |
+
+Median distance from the physics, predicted frames 3 → 8:
+
+```
+seen, bouncing      0.8  1.1  1.6  2.1  2.5  3.1 px
+seen, not bouncing  0.5  0.8  1.1  1.5  1.8  2.1 px
+straight on (bouncing, measured at step 10k for scale)   2.3  4.6  11.3  20.1  27.6  35.9 px
+```
+
+Three readings, each from the numbers rather than the headline:
+
+1. **The bounce is learned.** A clip that bounces drifts about as fast as one that does not
+   (3.1 vs 2.1 px by frame 8), where ignoring the wall puts a shape 36 px away. Circles bouncing
+   off the top wall, which no training clip showed, drift exactly as the seen clips do (3.0 px).
+   At step 10,000 the bouncing clips were at 9.4 px by frame 8: the bounce came late in training.
+2. **What fails the 2 px bar is the speed.** The error grows by ~0.45 px every frame, the same
+   with and without a bounce: the velocity is read from the two given frames slightly wrong and
+   the mistake compounds. On the 79 clips that do not bounce, sliding straight on (exact by
+   construction) beats the model 100% to 40.5%. The latent is not the limit: the true clips
+   through `ae-shapes` are within 0.31 px.
+3. **Purple triangles are the weak group** (13.3%, 3.6 px), not the never-seen wall: the
+   combination is new to the picture side, the wall is just physics.
+
+![flow-bounce-shapes: true clip above, drawn below; frames 1-2 given](img/flow-bounce-shapes.png)
+
+What would close the gap, untested: more given frames (three frames give two velocity readings),
+more steps (the bounce arrived after step 10k and the val loss was still falling), or a model
+that reads the given frames at a finer grain than 8-pixel latent cells.
 
 ## Traps to keep
 
@@ -1440,14 +1478,14 @@ travel, the frame embedding dropped, the seed check removed, statistics over eve
 loss's time shaped for pictures only, the held-out phrasing used in training, and the corpus
 kind not saying "videos". The bigger model's config is pinned to differ from the first only in the transformer's size. [Lesson 37](lessons/37-motion.md) turns the picture upside down.
 
-G5b adds `tests/test_bounce.py` (11): a wall reflects a shape (the top wall is the low row) and
+G5b adds `tests/test_bounce.py` (12): a wall reflects a shape (the top wall is the low row) and
 the other axis keeps its speed; the true clips score 100% and the baselines are right exactly
 where they should be; a drawing that slides on through the wall, judged from its pixels, agrees
 with the position-only baseline clip by clip and fails nearly every clip that bounces; the
 corpus holds neither held-out group and never bounces between the given frames; the test set is
 fixed; the given frames are held fixed while drawing and carry no loss; a model that draws every
 frame builds no "given" embedding; reports pair only on the same clips; the config is the bigger
-G5 model with given frames and nothing else; and the portal lists and pairs bounce reports.
+G5 model with given frames and nothing else; the portal lists and pairs bounce reports; and the tolerance curve agrees with the verdict at 2 px and only loosens.
 Eight mutants went red (top and bottom swapped, a judge that ignores positions, bounces allowed
 between the given frames, a baseline a frame late, the given frames not held, a loss on them, the
 embedding always built, the corpus keeping held-out clips, the compare not routed). One

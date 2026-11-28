@@ -66,6 +66,7 @@ SPEED = (2.5, 5.5)
 #: How far (pixels) a drawn shape may be from where the physics put it. The autoencoder alone
 #: moves a centre by well under a pixel (`pictures bounce-read --through`).
 TOL = 2.0
+TOLS = (1.0, 2.0, 3.0, 4.0)             # the report also gives the verdict at these
 WALLS = ("top", "bottom", "left", "right")
 
 
@@ -263,6 +264,7 @@ def judge(drawn: np.ndarray, true: np.ndarray, fact: dict) -> dict:
         errs.append(position_error(centres(drawn[t]), centres(true[t])))
     worst = max(errs)
     return {"looks": all(per), "where": worst <= TOL, "all": all(per) and worst <= TOL,
+            "errors": [e if np.isfinite(e) else None for e in errs],
             "error": worst if np.isfinite(worst) else None,
             "mean_error": float(np.mean([e for e in errs if np.isfinite(e)])) if any(
                 np.isfinite(e) for e in errs) else None}
@@ -291,16 +293,28 @@ def score(items: list[dict], drawn: np.ndarray, true: np.ndarray) -> dict:
         if not idx:
             return None
         errs = [rows[i]["error"] for i in idx if rows[i]["error"] is not None]
+        # median distance from the physics in each predicted frame: a velocity read slightly
+        # wrong grows linearly here, a missed bounce jumps
+        by_frame = [float(np.median(f)) if (f := [rows[i]["errors"][k] for i in idx
+                                                  if rows[i]["errors"][k] is not None]) else None
+                    for k in range(FRAMES - CONTEXT)]
         return {"n": len(idx), "all": float(np.mean([rows[i]["all"] for i in idx])),
                 "looks": float(np.mean([rows[i]["looks"] for i in idx])),
                 "where": float(np.mean([rows[i]["where"] for i in idx])),
                 "median_error": float(np.median(errs)) if errs else None,
+                "error_by_frame": by_frame,
+                # the same verdict at other tolerances: how near are the misses?
+                "all_at": {str(t): float(np.mean([rows[i]["looks"] and rows[i]["error"] is not None
+                                                  and rows[i]["error"] <= t for i in idx]))
+                           for t in TOLS},
                 **{k: float(np.mean([base[k][i] for i in idx])) for k in base}}
     out = {"seen": share(lambda it: it["group"] == "seen"),
            "seen_bouncing": share(lambda it: it["group"] == "seen" and it["bounces"]),
            "seen_straight": share(lambda it: it["group"] == "seen" and not it["bounces"]),
            "held_out": {g: share(lambda it, g=g: it["group"] == g) for g in GROUPS},
-           "correct": "".join("1" if r["all"] else "0" for r in rows)}
+           "correct": "".join("1" if r["all"] else "0" for r in rows),
+           # each clip's worst distance from the physics (None: a shape missing or extra)
+           "worst": [None if r["error"] is None else round(r["error"], 2) for r in rows]}
     return out
 
 

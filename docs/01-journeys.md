@@ -877,7 +877,10 @@ python -m aksharallm.pictures bounce-report flow-bounce-shapes
 **How you know it worked:** it beats the **straight on** baseline (keep the velocity, never
 bounce), which is right on only 1% of clips that bounce, and it gets circles bouncing off the top
 wall, which training never showed ([doc 26](26-pictures.md) § G5b). In the portal: Pictures →
-Bouncing shapes (G5b).
+Bouncing shapes (G5b). First run (39M, 2 h 40 min): the bounce is learned (a bouncing clip drifts
+3 px by frame 8, sliding through the wall 36), circles off the top as well as seen clips, but the
+speed is read ~0.45 px/frame wrong, so only 20% of clips stay within 2 px in all six frames (72%
+within 4 px).
 
 **How you know G2 worked:** first run, 56 minutes on the card: 99% of seen captions and 100% of
 the never-seen purple triangles drawn right, against 89% / 70% for the best G1, no copies.

@@ -182,3 +182,15 @@ def test_the_portal_lists_bounce_reports_and_pairs_them(tmp_path):
     assert "bounce-compare" in c["command"]
     with pytest.raises(JobError, match="not a bouncing-shapes model"):
         p.start({"kind": "bounce-report", "checkpoint": "checkpoints/tiny/ckpt_best.pt"})
+
+
+def test_the_tolerance_curve_agrees_with_the_verdict_and_only_loosens():
+    items = B.test_set(n_seen=120, n_each=20)[:60]
+    true = np.stack([B.render_bounce(it["fact"], it["seed"]) for it in items])
+    drawn = np.stack([_straight_on_clip(it["fact"], it["seed"]) for it in items])
+    r = B.score(items, drawn, true)
+    at = list(r["seen"]["all_at"].values())
+    assert r["seen"]["all_at"][str(B.TOL)] == r["seen"]["all"]
+    assert at == sorted(at) and at[-1] > at[0]       # sliding on is a few px off, not wildly
+    assert len(r["worst"]) == len(items)
+    assert all(w is None or w > B.TOL for w, c in zip(r["worst"], r["correct"]) if c == "0")

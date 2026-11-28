@@ -707,6 +707,14 @@ def _print_bounce(rep: dict) -> None:
             print(f"  {label:<23}{g['n']:>4} {g['all'] * 100:6.1f}% {g['looks'] * 100:6.1f}% "
                   f"{g['where'] * 100:6.1f}%  {med}px |   {g['straight on'] * 100:6.1f}%  "
                   f"{g['frozen'] * 100:5.1f}%")
+    for label, g in rows:
+        if g and g.get("error_by_frame"):
+            print(f"  median px from the physics, frame 3 -> 8, {label.strip():<20}" + " ".join(
+                "  –" if e is None else f"{e:4.1f}" for e in g["error_by_frame"]))
+    for label, g in rows:
+        if g and g.get("all_at"):
+            print(f"  all, within 1/2/3/4 px, {label.strip():<30}" + " ".join(
+                f"{v * 100:5.1f}%" for v in g["all_at"].values()))
     print(f"  (all = right count/colour/shape in all {FRAMES_PREDICTED} predicted frames AND every "
           f"shape within {rep['tol']:g} px of the physics)")
 
