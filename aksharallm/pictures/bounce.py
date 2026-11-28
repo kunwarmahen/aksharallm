@@ -175,9 +175,9 @@ def phrase(f: dict, name: str = "canonical") -> str:
     return TRAIN[name](f)
 
 
-def bounces_in_prediction(events) -> bool:
-    """Does any shape bounce in the frames the model has to draw (not the two it is shown)?"""
-    return any(t >= CONTEXT for t, _, _ in events)
+def bounces_in_prediction(events, start: int = CONTEXT) -> bool:
+    """Does any shape bounce in the frames that are judged (frame index `start` onward)?"""
+    return any(t >= start for t, _, _ in events)
 
 
 def bounce_corpus(out_dir: str | Path, *, n_clips: int = 48000, seed: int = 0,
@@ -255,10 +255,10 @@ def position_error(drawn: np.ndarray, true: np.ndarray) -> float:
                      for p in itertools.permutations(range(len(true)))))
 
 
-def judge(drawn: np.ndarray, true: np.ndarray, fact: dict) -> dict:
-    """A drawn clip against the true one, on the predicted frames only."""
+def judge(drawn: np.ndarray, true: np.ndarray, fact: dict, start: int = CONTEXT) -> dict:
+    """A drawn clip against the true one, on frames `start` onward (never a given frame)."""
     per, errs = [], []
-    for t in range(CONTEXT, FRAMES):
+    for t in range(start, FRAMES):
         r = read(drawn[t])
         per.append(all(r[k] == fact[k] for k in ("count", "colour", "shape")))
         errs.append(position_error(centres(drawn[t]), centres(true[t])))
@@ -270,26 +270,49 @@ def judge(drawn: np.ndarray, true: np.ndarray, fact: dict) -> dict:
                 np.isfinite(e) for e in errs) else None}
 
 
-def baseline(fact: dict, seed: int, kind: str) -> bool:
+def guess(path: np.ndarray, kind: str, given: int, t: int) -> np.ndarray:
+    """Where a no-model guess puts every shape in frame index t, from the first `given` frames
+    of `path` (F, n, 2): `straight on` keeps the velocity of the last two given frames, `frozen`
+    repeats the last one."""
+    last = path[given - 1]
+    if kind == "frozen":
+        return last
+    return last + (last - path[given - 2]) * (t - given + 1)
+
+
+def baseline(fact: dict, seed: int, kind: str, given: int = CONTEXT,
+             start: int | None = None) -> bool:
     """Is a no-model guess within TOL in every predicted frame? `straight on`: the velocity of
     frames 1-2, never reflected. `frozen`: frame 2 forever. Positions only (it draws nothing)."""
+    # with `given` frames shown, straight on keeps the velocity of the last two of them and
+    # frozen repeats the last one; judged on frames `start` onward
+    start = given if start is None else start
     path, _ = trajectory(*start_state(fact["count"], seed))
-    v = path[1] - path[0]
-    for t in range(CONTEXT, FRAMES):
-        guess = path[1] + v * (t - 1) if kind == "straight on" else path[1]
-        if max(np.linalg.norm(guess - path[t], axis=1)) > TOL:
+    for t in range(start, FRAMES):
+        if max(np.linalg.norm(guess(path, kind, given, t) - path[t], axis=1)) > TOL:
             return False
     return True
 
 
-def score(items: list[dict], drawn: np.ndarray, true: np.ndarray) -> dict:
-    """Shares over each group, the seen clips split by whether they bounce in the predicted
-    frames, both baselines on the same clips, and the per-clip string that pairs reports."""
-    rows = [judge(d, t, it["fact"]) for d, t, it in zip(drawn, true, items)]
-    base = {k: [baseline(it["fact"], it["seed"], k) for it in items] for k in ("straight on", "frozen")}
+def score(items: list[dict], drawn: np.ndarray, true: np.ndarray, given: int = CONTEXT,
+          start: int | None = None) -> dict:
+    """Shares over each group, the seen clips split by whether they bounce in the judged
+    frames, both baselines on the same clips, and the per-clip string that pairs reports.
+    `given`: frames the model was shown; `start`: first judged frame (>= given), so a model
+    shown two frames can be judged on the same frames as one shown three."""
+    start = given if start is None else start
+    if start < given:
+        raise ValueError(f"cannot judge frame {start + 1}: the model was given it")
+    rows = [judge(d, t, it["fact"], start) for d, t, it in zip(drawn, true, items)]
+    base = {k: [baseline(it["fact"], it["seed"], k, given, start) for it in items]
+            for k in ("straight on", "frozen")}
+    bounced = [bounces_in_prediction(trajectory(*start_state(it["fact"]["count"], it["seed"]))[1],
+                                     start) for it in items]
+
+    judged = [it | {"bounces": b} for it, b in zip(items, bounced)]     # bounce in judged frames
 
     def share(sel):
-        idx = [i for i, it in enumerate(items) if sel(it)]
+        idx = [i for i, it in enumerate(judged) if sel(it)]
         if not idx:
             return None
         errs = [rows[i]["error"] for i in idx if rows[i]["error"] is not None]
@@ -297,7 +320,7 @@ def score(items: list[dict], drawn: np.ndarray, true: np.ndarray) -> dict:
         # wrong grows linearly here, a missed bounce jumps
         by_frame = [float(np.median(f)) if (f := [rows[i]["errors"][k] for i in idx
                                                   if rows[i]["errors"][k] is not None]) else None
-                    for k in range(FRAMES - CONTEXT)]
+                    for k in range(FRAMES - start)]
         return {"n": len(idx), "all": float(np.mean([rows[i]["all"] for i in idx])),
                 "looks": float(np.mean([rows[i]["looks"] for i in idx])),
                 "where": float(np.mean([rows[i]["where"] for i in idx])),
@@ -336,7 +359,7 @@ def context_latents(coder, clips: np.ndarray, fc, device="cpu") -> torch.Tensor:
 def draw_from(model, tokenizer, items: list[dict], *, guidance: float = 1.0, seed: int = 0,
               steps: int | None = None, device: str = "cpu", batch: int = 32,
               phrasing: str = "canonical") -> tuple[np.ndarray, np.ndarray]:
-    """Each item's true clip, and the model's: its first two frames given, the rest drawn."""
+    """Each item's true clip, and the model's: its first frames given, the rest drawn."""
     from .flow import draw
     true = np.stack([render_bounce(it["fact"], it["seed"]) for it in items])
     out = []
@@ -350,15 +373,19 @@ def draw_from(model, tokenizer, items: list[dict], *, guidance: float = 1.0, see
 
 def report(model, tokenizer, *, n_seen: int = 900, n_each: int = 120, guidance: float = 1.0,
            steps: int | None = None, seed: int = 0, device: str = "cpu",
-           batch: int = 32) -> tuple[dict, np.ndarray, np.ndarray]:
-    """Draw the test set once and judge it. Returns (report, true clips, drawn clips)."""
+           batch: int = 32, judge_from: int | None = None) -> tuple[dict, np.ndarray, np.ndarray]:
+    """Draw the test set once and judge it from frame index `judge_from` (default: the first
+    frame the model draws). Returns (report, true clips, drawn clips)."""
+    given = model.fc.context_frames
+    start = given if judge_from is None else judge_from
     items = test_set(n_seen, n_each)
     t0 = time.time()
     true, drawn = draw_from(model, tokenizer, items, guidance=guidance, seed=seed, steps=steps,
                             device=device, batch=batch)
-    r = score(items, drawn, true)
+    r = score(items, drawn, true, given, start)
     r.update({"items": items, "guidance": guidance, "steps": steps, "seed": seed,
-              "tol": TOL, "context": CONTEXT, "seconds": round(time.time() - t0, 1)})
+              "tol": TOL, "context": given, "judged_from": start,
+              "seconds": round(time.time() - t0, 1)})
     return r, true, drawn
 
 
@@ -382,6 +409,10 @@ def compare(a: dict, b: dict) -> dict:
     from ..eval.versus import sign_test
     if a["items"] != b["items"] or a.get("seed") != b.get("seed"):
         raise ValueError("the reports drew different clips or seeds; they cannot be paired")
+    fa, fb = (r.get("judged_from", r.get("context", CONTEXT)) for r in (a, b))
+    if fa != fb:
+        raise ValueError(f"the reports judged different frames (from frame {fa + 1} vs {fb + 1}); "
+                         f"re-run one with --judge-from {max(fa, fb)}")
     out = {}
     groups = {"seen": lambda it: it["group"] == "seen",
               "seen, bouncing": lambda it: it["group"] == "seen" and it["bounces"],

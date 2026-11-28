@@ -1365,9 +1365,39 @@ Three readings, each from the numbers rather than the headline:
 
 ![flow-bounce-shapes: true clip above, drawn below; frames 1-2 given](img/flow-bounce-shapes.png)
 
-What would close the gap, untested: more given frames (three frames give two velocity readings),
-more steps (the bounce arrived after step 10k and the val loss was still falling), or a model
-that reads the given frames at a finer grain than 8-pixel latent cells.
+What would close the gap: more given frames (three frames give two velocity readings, tried
+next), more steps (the bounce arrived after step 10k and the val loss was still falling), or a
+model that reads the given frames at a finer grain than 8-pixel latent cells.
+
+### Three given frames
+
+`configs/flow-bounce-shapes3.yaml` is `flow-bounce-shapes` with one key changed,
+`context_frames: 3` (a test pins it). Same corpus, latents, test clips and seed. To pair the two,
+they must be judged on the **same frames**: the three-frame model draws frames 4-8, so the
+two-frame model is re-judged from frame 4 (`bounce-report --judge-from 4`, file `...-from4.json`),
+and `bounce-compare` refuses two reports judged from different frames. Each baseline reads the
+frames its model was given: straight on keeps the velocity of the *last two* given frames.
+
+```mermaid
+flowchart LR
+    A["two given<br/>frames 1-2"] --> D["draws 3-8"] --> J["judged 4-8<br/>(--judge-from 4)"]
+    B["three given<br/>frames 1-3"] --> E["draws 4-8"] --> K["judged 4-8"]
+    J --> C["bounce-compare<br/>paired, clip by clip"]
+    K --> C
+```
+
+The two-frame model judged from frame 4: seen **20.0%** (unchanged: its error only grows, so a
+clip's worst frame is the last), within 4 px 71.7%, median error 1.1 → 3.0 px over frames 4-8.
+
+```bash
+python -m aksharallm.pictures bounce-report flow-bounce-shapes --judge-from 4
+scripts/audio.sh flow-bounce-shapes3
+python -m aksharallm.pictures bounce-report flow-bounce-shapes3
+python -m aksharallm.pictures bounce-compare logs/pictures/bounce-flow-bounce-shapes-step29999-g1-from4.json \
+    logs/pictures/bounce-flow-bounce-shapes3-step29999-g1.json
+```
+
+The run is training as this is written; its result goes here.
 
 ## Traps to keep
 
@@ -1478,14 +1508,14 @@ travel, the frame embedding dropped, the seed check removed, statistics over eve
 loss's time shaped for pictures only, the held-out phrasing used in training, and the corpus
 kind not saying "videos". The bigger model's config is pinned to differ from the first only in the transformer's size. [Lesson 37](lessons/37-motion.md) turns the picture upside down.
 
-G5b adds `tests/test_bounce.py` (12): a wall reflects a shape (the top wall is the low row) and
+G5b adds `tests/test_bounce.py` (17): a wall reflects a shape (the top wall is the low row) and
 the other axis keeps its speed; the true clips score 100% and the baselines are right exactly
 where they should be; a drawing that slides on through the wall, judged from its pixels, agrees
 with the position-only baseline clip by clip and fails nearly every clip that bounces; the
 corpus holds neither held-out group and never bounces between the given frames; the test set is
 fixed; the given frames are held fixed while drawing and carry no loss; a model that draws every
 frame builds no "given" embedding; reports pair only on the same clips; the config is the bigger
-G5 model with given frames and nothing else; the portal lists and pairs bounce reports; and the tolerance curve agrees with the verdict at 2 px and only loosens.
+G5 model with given frames and nothing else; the portal lists and pairs bounce reports; the tolerance curve agrees with the verdict at 2 px and only loosens; and, for three given frames, the guess reads the last two given frames, a frame before the judged ones never counts, a given frame can never be judged, reports judged from different frames do not pair, and the three-frame config changes one key.
 Eight mutants went red (top and bottom swapped, a judge that ignores positions, bounces allowed
 between the given frames, a baseline a frame late, the given frames not held, a loss on them, the
 embedding always built, the corpus keeping held-out clips, the compare not routed). One

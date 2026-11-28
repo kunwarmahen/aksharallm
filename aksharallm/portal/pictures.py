@@ -569,10 +569,15 @@ class Pictures:
             guidance = float(spec.get("guidance") if spec.get("guidance") is not None else 1.0)
             if not 0 <= guidance <= 10:
                 raise JobError("guidance 0–10")
-            return self.jobs.start(["bounce-report", rel, "--guidance", f"{guidance:g}",
-                                    "--device", "cpu"],
-                                   f"G5b report on {rel}: 1,140 test clips predicted from two "
-                                   f"frames, guidance {guidance:g}")
+            argv = ["bounce-report", rel, "--guidance", f"{guidance:g}", "--device", "cpu"]
+            frm = spec.get("judge_from")
+            if frm not in (None, "", 0):
+                if not 2 <= int(frm) <= 8:
+                    raise JobError("judge from frame 2–8")
+                argv += ["--judge-from", str(int(frm))]
+            return self.jobs.start(argv, f"G5b report on {rel}: 1,140 test clips predicted from "
+                                         f"their given frames, guidance {guidance:g}"
+                                         + (f", judged from frame {int(frm)}" if frm else ""))
         if kind == "bounces":
             return self.jobs.start(["bounces"], "write the bouncing-shapes corpus (~5 min)")
         if kind == "bounce-read":

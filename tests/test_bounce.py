@@ -194,3 +194,64 @@ def test_the_tolerance_curve_agrees_with_the_verdict_and_only_loosens():
     assert at == sorted(at) and at[-1] > at[0]       # sliding on is a few px off, not wildly
     assert len(r["worst"]) == len(items)
     assert all(w is None or w > B.TOL for w, c in zip(r["worst"], r["correct"]) if c == "0")
+
+
+def test_three_given_frames_move_the_baselines_and_the_judged_frames_with_them():
+    items = B.test_set(n_seen=120, n_each=20)[:80]
+    true = np.stack([B.render_bounce(it["fact"], it["seed"]) for it in items])
+    r3 = B.score(items, true, true, given=3)
+    assert r3["seen"]["all"] == 1.0 and len(r3["seen"]["error_by_frame"]) == 5
+    passed = []
+    for it in items:
+        _, events = B.trajectory(*B.start_state(it["fact"]["count"], it["seed"]))
+        ok3 = B.baseline(it["fact"], it["seed"], "straight on", 3)
+        if not any(t >= 2 for t, _, _ in events):
+            assert ok3                    # frames 2-3 read a clean velocity, nothing bounces after
+        if any(t >= 3 for t, _, _ in events):
+            passed.append(ok3)
+        # judging the same frames, the two-frame reading is right exactly where the three-frame
+        # one is when nothing bounces from frame 2 on (same velocity, same last position)
+        if not any(t >= 1 for t, _, _ in events):
+            assert ok3 == B.baseline(it["fact"], it["seed"], "straight on", 2, 3)
+    assert passed and np.mean(passed) < 0.2           # sliding on fails where it bounces
+    with pytest.raises(ValueError, match="was given it"):
+        B.score(items, true, true, given=3, start=2)
+
+
+def test_reports_judged_on_different_frames_do_not_pair():
+    items = B.test_set(n_seen=6, n_each=2)
+    a = {"items": items, "seed": 0, "correct": "1" * 10, "context": 2, "judged_from": 2}
+    with pytest.raises(ValueError, match="judge-from 3"):
+        B.compare(a, a | {"context": 3, "judged_from": 3})
+    B.compare(a | {"judged_from": 3}, a | {"context": 3, "judged_from": 3})
+
+
+def test_the_three_frame_model_changes_one_key():
+    from aksharallm.config import config_to_dict
+    from aksharallm.pictures.train_flow import load_flow_config
+
+    def flat(name):
+        d = config_to_dict(load_flow_config(f"configs/{name}.yaml"))
+        d.pop("name")
+        d["train"].pop("out_dir")
+        return {f"{k}.{kk}": v for k, sub in d.items() for kk, v in sub.items()}
+    a, b = flat("flow-bounce-shapes"), flat("flow-bounce-shapes3")
+    assert {k for k in a if a[k] != b[k]} == {"flow.context_frames"}
+
+
+def test_the_guess_reads_the_last_two_given_frames():
+    path = np.array([[[0.0, 0.0]], [[1.0, 2.0]], [[3.0, 5.0]], [[0, 0]], [[0, 0]]])
+    assert B.guess(path, "straight on", 2, 3).tolist() == [[3.0, 6.0]]     # (1,2) + 2 x (1,2)
+    assert B.guess(path, "straight on", 3, 3).tolist() == [[5.0, 8.0]]     # (3,5) + (2,3)
+    assert B.guess(path, "frozen", 3, 4).tolist() == [[3.0, 5.0]]
+
+
+def test_a_frame_before_the_judged_ones_never_counts():
+    it = B.test_set(n_seen=6, n_each=2)[0]
+    true = B.render_bounce(it["fact"], it["seed"])
+    drawn = true.copy()
+    drawn[2] = drawn[0, 0, 0]                      # frame 3 blank: wrong for a two-frame model
+    assert not B.judge(drawn, true, it["fact"])["all"]
+    assert B.judge(drawn, true, it["fact"], start=3)["all"]
+    r = B.score([it], drawn[None], true[None], given=2, start=3)
+    assert r["seen"]["all"] == 1.0

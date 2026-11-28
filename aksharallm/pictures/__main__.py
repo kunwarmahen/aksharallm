@@ -709,17 +709,15 @@ def _print_bounce(rep: dict) -> None:
                   f"{g['frozen'] * 100:5.1f}%")
     for label, g in rows:
         if g and g.get("error_by_frame"):
-            print(f"  median px from the physics, frame 3 -> 8, {label.strip():<20}" + " ".join(
+            print(f"  median px from the physics, frame {rep.get('judged_from', 2) + 1} -> 8, {label.strip():<20}" + " ".join(
                 "  –" if e is None else f"{e:4.1f}" for e in g["error_by_frame"]))
     for label, g in rows:
         if g and g.get("all_at"):
             print(f"  all, within 1/2/3/4 px, {label.strip():<30}" + " ".join(
                 f"{v * 100:5.1f}%" for v in g["all_at"].values()))
-    print(f"  (all = right count/colour/shape in all {FRAMES_PREDICTED} predicted frames AND every "
+    print(f"  (all = right count/colour/shape in all {8 - rep.get('judged_from', 2)} judged frames AND every "
           f"shape within {rep['tol']:g} px of the physics)")
 
-
-FRAMES_PREDICTED = 6
 
 
 def cmd_bounce_read(args) -> int:
@@ -750,10 +748,13 @@ def cmd_bounce_report(args) -> int:
     from .bounce import gallery, report
     device = _device(args.device)
     path, model, coder, blob = _load_video_model(args.checkpoint, device, predict=True)
+    jf = None if args.judge_from is None else args.judge_from - 1      # frame number -> index
     rep, true, drawn = report(model, coder, guidance=args.guidance, steps=args.steps,
-                              seed=args.seed, device=device)
+                              seed=args.seed, device=device, judge_from=jf)
     run = path.parent.name
     stem = f"bounce-{run}-step{blob.get('step')}-g{args.guidance:g}"
+    if rep["judged_from"] != rep["context"]:
+        stem += f"-from{rep['judged_from'] + 1}"
     if args.steps:
         stem += f"-n{args.steps}"
     if args.seed:
@@ -761,7 +762,8 @@ def cmd_bounce_report(args) -> int:
     root = _root()
     names = gallery(true, drawn, rep, root / RESULTS / stem / "clips")
     print(f"{path} (G5b, step {blob.get('step')}): {len(rep['items'])} test clips, the first "
-          f"{rep['context']} frames given, guidance {args.guidance:g}, {rep['seconds']}s\n")
+          f"{rep['context']} frames given, judged from frame {rep['judged_from'] + 1}, "
+          f"guidance {args.guidance:g}, {rep['seconds']}s\n")
     _print_bounce(rep)
     out = rep | {"checkpoint": str(path), "run": run, "step": blob.get("step"),
                  "gallery": [f"{stem}/{n}" for n in names]}
@@ -1025,13 +1027,16 @@ def main(argv=None) -> int:
     s.add_argument("--through", default=None, help="an autoencoder: the ceiling for drawings")
     s.add_argument("--device", default="cpu")
     s.set_defaults(fn=cmd_bounce_read)
-    s = sub.add_parser("bounce-report", help="G5b: predict every test clip from its first two "
+    s = sub.add_parser("bounce-report", help="G5b: predict every test clip from its first given "
                        "frames and judge it against the physics")
     s.add_argument("checkpoint")
     s.add_argument("--guidance", type=float, default=1.0)
     s.add_argument("--steps", type=int, default=None)
     s.add_argument("--seed", type=int, default=0)
     s.add_argument("--device", default="auto")
+    s.add_argument("--judge-from", type=int, default=None, metavar="FRAME",
+                   help="judge from this frame number (1-8) on; default: the first one the model "
+                        "draws. Pair a 2-frame model with a 3-frame one with --judge-from 4")
     s.set_defaults(fn=cmd_bounce_report)
     s = sub.add_parser("bounce-compare", help="G5b: two bounce reports, paired clip by clip")
     s.add_argument("a")

@@ -313,7 +313,7 @@ async function showBounceReport(name) {
   const rows = [...BOUNCE_ROWS.map(([l, k]) => [l, r[k]]),
     ...Object.entries(r.held_out || {}).map(([k, v]) => [`held out: ${k}`, v])];
   $('#pc-bounce-table').innerHTML = '<thead><tr><th></th><th>clips</th><th>all</th><th>looks right</th>'
-    + `<th>within ${r.tol} px</th><th>median error</th><th>error, frame 3 → 8</th><th>all, within 1 / 2 / 3 / 4 px</th><th>straight on</th><th>frozen</th></tr></thead><tbody>`
+    + `<th>within ${r.tol} px</th><th>median error</th><th>error, frame ${(r.judged_from ?? r.context) + 1} → 8</th><th>all, within 1 / 2 / 3 / 4 px</th><th>straight on</th><th>frozen</th></tr></thead><tbody>`
     + rows.filter(([, g]) => g).map(([label, g]) => `<tr><td>${escHtml(label)}</td><td>${fmt.int(g.n)}</td>`
       + `<td>${pct(g.all)}</td><td>${pct(g.looks)}</td><td>${pct(g.where)}</td>`
       + `<td>${g.median_error == null ? '–' : fmt.num(g.median_error, 2) + ' px'}</td>`
@@ -321,7 +321,8 @@ async function showBounceReport(name) {
       + `<td>${g.all_at ? Object.values(g.all_at).map(pct).join(' / ') : '–'}</td>`
       + `<td>${pct(g['straight on'])}</td><td>${pct(g.frozen)}</td></tr>`).join('') + '</tbody>';
   $('#pc-bounce-note').innerHTML = `step ${fmt.int(r.step)}, the first ${r.context} frames given, `
-    + `guidance ${r.guidance}. <em>all</em> = right in all predicted frames and every shape within `
+    + `judged from frame ${(r.judged_from ?? r.context) + 1}, `
+    + `guidance ${r.guidance}. <em>all</em> = right in all judged frames and every shape within `
     + `${r.tol} px of the physics.`;
   const labels = ['true clip above, drawn below: bouncing clips of each group', 'drawn clips, looping'];
   $('#pc-bounce-gallery').innerHTML = (r.gallery_png || []).map((src, i) => `<figure><img src="${src}" `
@@ -547,6 +548,7 @@ registerTab('pictures', {
     $('#pc-bounce-run').onclick = () => pc.job.start({
       kind: 'bounce-report', checkpoint: $('#pc-bounce-gen').value,
       guidance: Number($('#pc-bounce-g').value),
+      judge_from: Number($('#pc-bounce-from').value) || null,
     });
     $('#pc-bounces').onclick = () => pc.job.start({ kind: 'bounces' });
     $('#pc-bounce-read').onclick = () => pc.job.start({ kind: 'bounce-read', through: 'checkpoints/ae-shapes/ckpt_best.pt' });
