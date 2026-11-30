@@ -883,7 +883,7 @@ speed is read ~0.45 px/frame wrong, so only 20% of clips stay within 2 px in all
 within 4 px). **Three given frames** (`scripts/audio.sh flow-bounce-shapes3`, paired against the
 two-frame model judged on the same frames with `bounce-report --judge-from 4`) fix it: 20% → **74%**
 of seen clips within 2 px (498–10), circles off the top 18% → 83%, 99% within 3 px; the speed
-error per frame halves.
+error per frame halves. Four given frames (`scripts/audio.sh flow-bounce-shapes4`, all three judged from frame 5) asks whether it halves again.
 
 **How you know G2 worked:** first run, 56 minutes on the card: 99% of seen captions and 100% of
 the never-seen purple triangles drawn right, against 89% / 70% for the best G1, no copies.

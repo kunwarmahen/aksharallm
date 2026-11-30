@@ -1433,6 +1433,27 @@ flag, which is for the corpus's own frames 3-8, so judged from frame 4 it counte
 the report counted 785. It now recomputes the bounce for the frames judged (`bounces_from`), and
 its refusal names the 1-based frame `--judge-from` takes. Both pinned by tests, both mutants red.
 
+### Four given frames
+
+The three-frame model still drifts ~0.2 px a frame. Is that a speed it could read better with one
+more frame, or the floor of the latent (0.31 px worst through the shapes autoencoder)?
+`configs/flow-bounce-shapes4.yaml` is `flow-bounce-shapes3` with `context_frames: 4` and nothing
+else (a test pins it). It draws frames 5-8, so all three models are judged from frame 5 and paired
+clip by clip:
+
+```bash
+scripts/audio.sh flow-bounce-shapes4
+python -m aksharallm.pictures bounce-report flow-bounce-shapes4
+python -m aksharallm.pictures bounce-report flow-bounce-shapes3 --judge-from 5
+python -m aksharallm.pictures bounce-report flow-bounce-shapes --judge-from 5
+python -m aksharallm.pictures bounce-compare logs/pictures/bounce-flow-bounce-shapes3-step29999-g1-from5.json \
+    logs/pictures/bounce-flow-bounce-shapes4-step29999-g1.json
+```
+
+The thing to read is the error per frame ahead of the last given frame: if it grows ~0.1 px a frame
+the extra reading helped again; if it stays at ~0.2, the remaining drift is not the speed reading.
+Queued for the night of 2026-12-01; its result goes here.
+
 ## Traps to keep
 
 1. **A score that borrows a name it does not earn.** There is no FID here: FID needs a

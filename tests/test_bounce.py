@@ -237,7 +237,7 @@ def test_a_paired_bouncing_row_counts_bounces_in_the_judged_frames():
     assert B.compare(r, r)["seen, bouncing"]["n"] == from4
 
 
-def test_the_three_frame_model_changes_one_key():
+def test_each_more_frames_model_changes_one_key():
     from aksharallm.config import config_to_dict
     from aksharallm.pictures.train_flow import load_flow_config
 
@@ -248,6 +248,9 @@ def test_the_three_frame_model_changes_one_key():
         return {f"{k}.{kk}": v for k, sub in d.items() for kk, v in sub.items()}
     a, b = flat("flow-bounce-shapes"), flat("flow-bounce-shapes3")
     assert {k for k in a if a[k] != b[k]} == {"flow.context_frames"}
+    c = flat("flow-bounce-shapes4")
+    assert {k for k in b if b[k] != c[k]} == {"flow.context_frames"}
+    assert (b["flow.context_frames"], c["flow.context_frames"]) == (3, 4)
 
 
 def test_the_guess_reads_the_last_two_given_frames():
