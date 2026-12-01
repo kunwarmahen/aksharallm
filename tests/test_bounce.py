@@ -356,3 +356,27 @@ def test_a_pair_already_separating_inside_contact_distance_does_not_collide_agai
     path, events = B.trajectory(p0, v0, collide=True, frames=3)
     assert not events
     assert np.allclose(path[-1] - path[-2], v0)
+
+
+def test_following_the_collision_tells_the_physics_from_passing_through():
+    items = [it for it in B.test_set(n_seen=60, n_each=0, world="collide")
+             if B.collides_from(it, 3)][:12]
+    true = np.stack([B.render_bounce(it["fact"], it["seed"]) for it in items])
+
+    def passing(it):           # frames 1-3 true, then the shapes pass through each other
+        path, _ = B.path_of(it["fact"], it["seed"])
+        out = np.full_like(true[0], B.BACKGROUND)
+        for t in range(FRAMES):
+            pts = path[t] if t < 3 else B.guess(path, "walls only", 3, t)
+            for cy, cx in pts:
+                out[t][B._RENDER[it["fact"]["shape"]](64, cy, cx, B.RADIUS)] = B.COLOURS[it["fact"]["colour"]]
+        return out
+    through = np.stack([passing(it) for it in items])
+    f_true = [x for it, d in zip(items, true) for x in B.follows(d, it, 3)]
+    f_through = [x for it, d in zip(items, through) for x in B.follows(d, it, 3)]
+    assert f_true and all(f_true)
+    assert f_through and not any(f_through)
+    r = B.score(items, true, true, 3)
+    assert r["seen"]["follows"] == 1.0 and r["seen"]["follow_frames"] == len(f_true)
+    assert "follows" not in B.score(B.test_set(n_seen=6, n_each=1), *(2 * [np.stack(
+        [B.render_bounce(it["fact"], it["seed"]) for it in B.test_set(n_seen=6, n_each=1)])]))["seen"]

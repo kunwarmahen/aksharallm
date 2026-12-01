@@ -399,6 +399,31 @@ def baseline(fact: dict, seed: int, kind: str, given: int = CONTEXT,
     return True
 
 
+#: G5c: a frame counts for `follows` only where the true path and the pass-through path
+#: (walls only) are at least this far apart, so "closer to one" means something.
+FOLLOW_GAP = 3.0
+
+
+def follows(drawn: np.ndarray, item: dict, given: int = CONTEXT, start: int | None = None) -> list[bool]:
+    """G5c: in each judged frame where a collision has made the true path and the walls-only
+    path (the shapes passing through each other) differ by FOLLOW_GAP or more, are the drawn
+    shapes closer to the true one? A model that ignores collisions scores near 0, one that has
+    learned which way they turn near 1, whatever its error in pixels. A frame with the wrong
+    number of shapes has no positions to compare and is left out."""
+    start = given if start is None else start
+    path, _ = path_of(item["fact"], item["seed"])
+    out = []
+    for t in range(start, FRAMES):
+        walls = guess(path, "walls only", given, t)
+        if max(np.linalg.norm(path[t] - walls, axis=1)) < FOLLOW_GAP:
+            continue
+        c = centres(drawn[t])
+        if len(c) != len(path[t]):
+            continue
+        out.append(position_error(c, path[t]) < position_error(c, walls))
+    return out
+
+
 def bounces_from(item: dict, start: int) -> bool:
     """Whether this clip bounces in the frames judged from `start` on. Recomputed from the
     simulator, never read from the item: an item's stored `bounces` is for the corpus's own
@@ -429,6 +454,8 @@ def score(items: list[dict], drawn: np.ndarray, true: np.ndarray, given: int = C
 
     judged = [it | {"bounces": b, "meets": m}                # events in the judged frames
               for it, b, m in zip(items, bounced, met)]
+    fol = ([follows(d, it, given, start) for d, it in zip(drawn, items)] if world == "collide"
+           else [[] for _ in items])
 
     def share(sel):
         idx = [i for i, it in enumerate(judged) if sel(it)]
@@ -449,7 +476,11 @@ def score(items: list[dict], drawn: np.ndarray, true: np.ndarray, given: int = C
                 "all_at": {str(t): float(np.mean([rows[i]["looks"] and rows[i]["error"] is not None
                                                   and rows[i]["error"] <= t for i in idx]))
                            for t in TOLS},
-                **{k: float(np.mean([base[k][i] for i in idx])) for k in base}}
+                **{k: float(np.mean([base[k][i] for i in idx])) for k in base},
+                # G5c: share of after-collision frames whose shapes are closer to the physics
+                # than to passing through each other (None outside the collide world)
+                **({"follows": (float(np.mean(f)) if (f := [x for i in idx for x in fol[i]]) else None),
+                    "follow_frames": len(f)} if world == "collide" else {})}
     out = {"seen": share(lambda it: it["group"] == "seen"),
            "seen_bouncing": share(lambda it: it["group"] == "seen" and it["bounces"]),
            "seen_straight": share(lambda it: it["group"] == "seen" and not it["bounces"]),

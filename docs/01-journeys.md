@@ -898,10 +898,14 @@ python -m aksharallm.pictures bounce-report flow-collide-shapes
 python -m aksharallm.pictures bounce-report flow-bounce-shapes3 --world collide  # the control
 ```
 
-**How you know it worked:** on the clips where two shapes meet it beats the **walls only**
-baseline (the bounce world's physics, right on only 4% of them) and the three-frame bounce model,
-which never saw a collision (2.9%), paired clip by clip with `bounce-compare`; and it gets
-**triangles that collide**, which training never showed ([doc 26](26-pictures.md) § G5c). In the
+**How you know it worked:** two numbers, both in the report. **Follows the collision**: after
+two shapes meet, are the drawn ones closer to the physics than to passing through each other?
+And **within 2 px**, paired clip by clip with `bounce-compare` against the three-frame bounce
+model, which never saw a collision, and the **walls only** baseline. First run (2026-12-01,
+2 h 55 min): it follows the collision in **94%** of frames against the bounce model's 3%, but
+only 3.3% of colliding clips stay within 2 px (bounce model 2.9%, walls only 4.0%), and colliding
+triangles, never trained, follow in only 44%: it learned which way shapes turn, not the outgoing
+speed to a pixel, and not independently of the shape ([doc 26](26-pictures.md) § G5c). In the
 portal: Pictures → Bouncing shapes (G5b) and collisions (G5c), world *collide*.
 
 **How you know G2 worked:** first run, 56 minutes on the card: 99% of seen captions and 100% of

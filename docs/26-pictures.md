@@ -20,7 +20,7 @@ circles" and writes those integers. The rest of the chapter goes the way real im
 | G4c, larger | the same recipe at 128×128, same compression and token count | autoencoder top 5 31% (was 26%); drawings sharper but top 5 at g1 18% vs 22% (p 0.025) | [Larger photos](#larger-photos-built-2026-11-24) |
 | G5 | eight frames at once: shapes that move as the caption says | every frame right and moved the right way: 86% seen, 87% on circles moving up (never trained), motion 98–100%; a 39M model 95% / 97.5% | [G5](#g5-moving-pictures-2026-11-25) |
 | G5b | bouncing shapes: the next frames predicted from the first, against the simulator | two given frames: bounces learned but speed misread, 20% of seen clips within 2 px in every frame; three given 74%; **four given 97%** | [G5b](#g5b-bouncing-shapes-2026-11-27) |
-| G5c | collisions: the shapes also bounce off each other, elastically | the bounce-only model, never shown a collision: 2.9% of colliding clips (walls-only physics 4.0%); the collide model trains 2026-12-01 | [G5c](#g5c-collisions-2026-12-01) |
+| G5c | collisions: the shapes also bounce off each other, elastically | learned which way shapes turn (94% of after-collision frames, vs 3% for the bounce-only model) but not exactly: 3.3% of colliding clips within 2 px (walls-only 4.0%); colliding triangles, never trained, 44% | [G5c](#g5c-collisions-2026-12-01) |
 
 Lessons 29–39 break one piece each: the judge, guidance, the velocity, the latent's scale, a
 held-out phrasing, the contrastive targets, the side the padding goes on, the sign of the
@@ -1572,8 +1572,57 @@ The bounce model does in this world exactly what it did in its own wherever the 
 error grows from 0.7 px to 10 px over the five judged frames, about what passing through each
 other costs, and only 23% of the colliding clips *look* right in every frame, because its corpus
 never put two shapes this close and it draws them merged or miscounted. It does worse than the
-walls-only physics (2.9 vs 4.0%). The collide model is training (started 2026-12-01 09:57); its
-paired comparison goes here.
+walls-only physics (2.9 vs 4.0%).
+
+**Measured (2026-12-01, by day):** `flow-collide-shapes`, 30k steps in 2 h 55 min (0.32 s/step),
+val 0.132 and still falling (the bounce model ended at 0.071 on the easier world). Paired clip by
+clip against the bounce-only model on the same 1,140 clips:
+
+| clips | bounce-only model | collide model | collide only / bounce only | p |
+|---|---|---|---|---|
+| seen (900) | 33.7% | 30.3% | 36 / 66 | 0.004 |
+| · colliding (547) | 2.9% | 3.3% | 11 / 9 | 0.82 |
+| · apart (353) | 81.3% | 72.2% | | |
+| held out: purple triangles | 30.0% | 28.3% | 3 / 5 | 0.73 |
+| held out: triangles colliding | 0.8% | 1.7% | 1 / 0 | 1.0 |
+
+By the 2 px rule it learned nothing: colliding clips 2.9 → 3.3%, under the walls-only physics'
+4.0%, and it got worse on clips whose shapes stay apart. That verdict hides what it did learn.
+It *draws* colliding clips right now (looks right 22.7 → **98.7%**: two shapes close together are
+drawn apart and counted), and its error on colliding clips grows to 7.9 px by frame 8 against the
+control's 10.1. The question the 2 px rule cannot answer is whether the shapes turn the right way
+at all. So the report now asks it (`follows`): in every judged frame where a collision has put the
+true path and the pass-through path (the walls-only physics, shapes passing through each other) at
+least 3 px apart, are the drawn shapes closer to the physics?
+
+| after-collision frames, closer to the physics than to passing through | bounce-only | collide model |
+|---|---|---|
+| seen colliding clips | 2.6% of 468 frames | **94.4%** of 1,606 |
+| held out: purple triangles | 0.0% of 76 | 41.4% of 162 |
+| held out: triangles colliding | 3.7% of 134 | **43.8%** of 267 |
+
+(The control has fewer usable frames because a frame with the wrong number of shapes has no
+positions to compare.) Followed frame by frame after the first collision, the bounce model's
+shapes sit 1.2 → 1.7 px from the pass-through path and 4 → 22 px from the physics: it slides the
+shapes through each other. The collide model's sit 2.1 → 10.1 px from the physics and 5.9 → 21.9
+from passing through.
+
+So it learned **which way shapes turn when they meet, but not the outgoing velocity to a pixel**:
+its error after a collision grows ~2 px a frame, where after a wall it grew ~0.2. A wall
+reflection flips one component of one velocity; a collision's outcome depends on the angle of
+contact, a sub-pixel quantity read off three 64x64 frames, and changes both shapes at once. And
+it learned it **for the shapes it saw collide**: triangles, which training showed but never
+colliding (and so never close together), follow the collision in 44% of frames and look right in
+only 62.5%. The rule did not come out independent of shape, unlike the wall bounce, where circles
+off the top wall did as well as seen clips. The obvious next arms: more steps (val was still
+falling), the 4-given-frames setting, or a corpus where every shape collides with one held out
+differently (a colour rather than a shape), which separates "never saw this shape collide" from
+"never saw this shape close up".
+
+![true clips above, drawn below: colliding clips](img/flow-collide-shapes.png)
+
+One bookkeeping note: `follows` was added after the queue's reports were written, so both collide
+reports were re-made with it (same seed and clips; every other number identical).
 
 ## Traps to keep
 
@@ -1698,13 +1747,14 @@ embedding always built, the corpus keeping held-out clips, the compare not route
 survivor was an equivalent check and was removed. [Lesson 38](lessons/38-physics.md) makes the
 judge look without measuring.
 
-G5c adds six to `tests/test_bounce.py` (24): a head-on collision swaps the velocities and a
+G5c adds seven to `tests/test_bounce.py` (25): a head-on collision swaps the velocities and a
 glancing one keeps momentum and energy (and passes straight through without `collide`); a pair
 already separating inside contact distance does not collide again; no two shapes ever get close
 enough to touch on screen; the collide test set is clean in its given frames, judged exactly, and
 walls only is exact where the shapes stay apart and wrong where they meet; the collide corpus
-holds no colliding triangle and still holds triangles; and the collide config changes only its
-data. Seven mutants went red (the impulse's sign, contact too close, two clean frames, colliding
+holds no colliding triangle and still holds triangles; the collide config changes only its
+data; and `follows` scores the true clips 1.0 and a clip whose shapes pass through each other 0.0
+(two more mutants red: the comparison reversed, the 3 px gap filter dropped). Seven mutants went red (the impulse's sign, contact too close, two clean frames, colliding
 triangles not held out, walls only falling back to straight on, collisions ignored when a clip is
 rendered, and the approach test removed, which survived the first five tests and is what the
 separating-pair test was written for). [Lesson 39](lessons/39-collisions.md) removes it.

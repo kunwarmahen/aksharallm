@@ -736,6 +736,13 @@ def _print_bounce(rep: dict) -> None:
         if g and g.get("all_at"):
             print(f"  all, within 1/2/3/4 px, {label.strip():<30}" + " ".join(
                 f"{v * 100:5.1f}%" for v in g["all_at"].values()))
+    if walls:
+        for label, g in rows:
+            if g and g.get("follows") is not None:
+                print(f"  follows the collision, {label.strip():<29}{g['follows'] * 100:5.1f}%  "
+                      f"of {g['follow_frames']} frames")
+        print("  (follows = after a collision, drawn shapes closer to the physics than to passing "
+              f"through each other, in frames where the two differ by >= 3 px)")
     print(f"  (all = right count/colour/shape in all {8 - rep.get('judged_from', 2)} judged frames AND every "
           f"shape within {rep['tol']:g} px of the physics)")
 
