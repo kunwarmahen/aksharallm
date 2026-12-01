@@ -1452,7 +1452,50 @@ python -m aksharallm.pictures bounce-compare logs/pictures/bounce-flow-bounce-sh
 
 The thing to read is the error per frame ahead of the last given frame: if it grows ~0.1 px a frame
 the extra reading helped again; if it stays at ~0.2, the remaining drift is not the speed reading.
-Queued for the night of 2026-12-01; its result goes here.
+
+**Measured (2026-12-01, night window):** `flow-bounce-shapes4`, 30k steps in 2 h 57 min (0.34
+s/step), best val 0.0697 at step 28,000 (that checkpoint is the one scored). The same 1,140 clips,
+all three models judged on frames 5-8, paired clip by clip against the four-frame model:
+
+| clips | two given | three given | four given | four only / three only | p (vs three) |
+|---|---|---|---|---|---|
+| seen (900) | 20.0% | 74.2% | **97.4%** | 220 / 11 | 1e-51 |
+| · bouncing in frames 5-8 (719) | 16.8% | 71.6% | **97.4%** | 195 / 10 | 1e-45 |
+| · not bouncing (181) | 32.6% | 84.5% | **97.8%** (straight on 66.9%) | | |
+| held out: purple triangles | 13.3% | 70.8% | **96.7%** | 33 / 2 | 4e-8 |
+| held out: circles off the top | 17.5% | 82.5% | **99.2%** | 21 / 1 | 1e-5 |
+
+Against the two-frame model it is 697 / 0 on seen clips. Within 1/2/3/4 px, seen:
+**51.2 / 97.4 / 99.6 / 99.6%**; shapes look right 100%.
+
+**But that table mixes horizons**: judged from frame 5, the four-frame model predicts 1-4 frames
+ahead and the three-frame one 2-5. Scoring each model on *its own first four predicted frames*
+(redrawn with the same seed, judged with the frame count cut to given + 4; the four-frame row
+reproduces 97.4% exactly) separates the two effects:
+
+| first 4 predicted frames, seen | 1 ahead | 2 | 3 | 4 | all within 2 px | within 1 px |
+|---|---|---|---|---|---|---|
+| two given | 0.71 | 1.12 | 1.58 | 2.06 | 45.8% | 10.0% |
+| three given | 0.52 | 0.74 | 1.00 | 1.12 | 87.8% | 29.8% |
+| four given | 0.50 | 0.57 | 0.71 | 1.00 | **97.4%** | **51.2%** |
+
+(median px from the physics; the medians sit on the grid of distances between whole-pixel
+centres, 0.5 / 0.71 / 1.0 / 1.12 / 1.41, so read the slope to about ±0.05.) At the same horizon,
+the fourth frame still takes seen clips from 87.8% to 97.4% within 2 px and from 30% to 51% within
+1 px. The **growth per frame did not halve again**: ~0.45 → ~0.20 → **~0.17 px a frame**. So the
+answer to the question above is mostly "no": a second velocity reading fixed most of the speed
+error, and a third trims what is left without changing its rate. Roughly 0.17 px a frame is now
+close to what the shapes autoencoder itself loses (0.31 px worst, 0 median on the true clips), so
+further gains would come from a finer latent or a longer clip, not from more given frames.
+The held-out combinations gain as much as the seen ones again: circles off the top wall, never in
+training, are 99.2%.
+
+![true clips above, drawn below, four given frames](img/flow-bounce-shapes4.png)
+
+Bookkeeping: the night queue's compare step asked for `-step29999-` while the report is named
+after the checkpoint it scored (`ckpt_best`, step 28,000), so it failed and both compares were run
+by hand the next morning. A queue should glob the report it just wrote rather than predict its
+name.
 
 ## Traps to keep
 
