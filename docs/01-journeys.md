@@ -883,7 +883,26 @@ speed is read ~0.45 px/frame wrong, so only 20% of clips stay within 2 px in all
 within 4 px). **Three given frames** (`scripts/audio.sh flow-bounce-shapes3`, paired against the
 two-frame model judged on the same frames with `bounce-report --judge-from 4`) fix it: 20% → **74%**
 of seen clips within 2 px (498–10), circles off the top 18% → 83%, 99% within 3 px; the speed
-error per frame halves. **Four given frames** (`scripts/audio.sh flow-bounce-shapes4`, all three judged from frame 5): 74% → **97%** of seen clips within 2 px (220–11), circles off the top 99%; at a matched horizon 88% → 97%, but the error per frame did not halve again (~0.20 → ~0.17 px), so more given frames have stopped paying. **Collisions (G5c)**: the shapes also bounce off each other, elastically (`python -m aksharallm.pictures bounces --world collide`, then `scripts/audio.sh flow-collide-shapes`); judged beside a `walls only` baseline that is right unless two shapes meet, and paired with the three-frame bounce model, which never saw a collision, on the same clips (`bounce-report flow-bounce-shapes3 --world collide`).
+error per frame halves. **Four given frames** (`scripts/audio.sh flow-bounce-shapes4`, all three judged from frame 5): 74% → **97%** of seen clips within 2 px (220–11), circles off the top 99%; at a matched horizon 88% → 97%, but the error per frame did not halve again (~0.20 → ~0.17 px), so more given frames have stopped paying.
+
+**Then collisions (G5c).** The same box, and now the shapes bounce off each other too, like
+billiard balls. Two or three shapes a clip, the first three frames given:
+
+```bash
+python -m aksharallm.pictures bounces --world collide          # the colliding corpus (~15 min)
+python -m aksharallm.pictures bounce-read --world collide --through ae-shapes   # must be 100%
+python -m aksharallm.pictures video-latents ae-shapes --corpus data/vision/collide48k \
+    --out data/pictures/latents-ae-shapes-collide48k
+scripts/audio.sh flow-collide-shapes
+python -m aksharallm.pictures bounce-report flow-collide-shapes
+python -m aksharallm.pictures bounce-report flow-bounce-shapes3 --world collide  # the control
+```
+
+**How you know it worked:** on the clips where two shapes meet it beats the **walls only**
+baseline (the bounce world's physics, right on only 4% of them) and the three-frame bounce model,
+which never saw a collision (2.9%), paired clip by clip with `bounce-compare`; and it gets
+**triangles that collide**, which training never showed ([doc 26](26-pictures.md) § G5c). In the
+portal: Pictures → Bouncing shapes (G5b) and collisions (G5c), world *collide*.
 
 **How you know G2 worked:** first run, 56 minutes on the card: 99% of seen captions and 100% of
 the never-seen purple triangles drawn right, against 89% / 70% for the best G1, no copies.

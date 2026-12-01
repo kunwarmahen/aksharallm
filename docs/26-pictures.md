@@ -19,11 +19,13 @@ circles" and writes those integers. The rest of the chapter goes the way real im
 | G4c, sharper | a patch discriminator beside the photo autoencoder's pixel loss | drawings keep 68% of real fine detail (was 47%); top 5 at g1 22% (p 0.005) | [Sharper photos](#sharper-photos-built-2026-11-23) |
 | G4c, larger | the same recipe at 128×128, same compression and token count | autoencoder top 5 31% (was 26%); drawings sharper but top 5 at g1 18% vs 22% (p 0.025) | [Larger photos](#larger-photos-built-2026-11-24) |
 | G5 | eight frames at once: shapes that move as the caption says | every frame right and moved the right way: 86% seen, 87% on circles moving up (never trained), motion 98–100%; a 39M model 95% / 97.5% | [G5](#g5-moving-pictures-2026-11-25) |
-| G5b | bouncing shapes: six frames predicted from two, against the simulator | bounces learned (drift 3 px by frame 8, bouncing or not, vs straight on's 36); 20% of seen clips within 2 px in every frame, 72% within 4 | [G5b](#g5b-bouncing-shapes-2026-11-27) |
+| G5b | bouncing shapes: the next frames predicted from the first, against the simulator | two given frames: bounces learned but speed misread, 20% of seen clips within 2 px in every frame; three given 74%; **four given 97%** | [G5b](#g5b-bouncing-shapes-2026-11-27) |
+| G5c | collisions: the shapes also bounce off each other, elastically | the bounce-only model, never shown a collision: 2.9% of colliding clips (walls-only physics 4.0%); the collide model trains 2026-12-01 | [G5c](#g5c-collisions-2026-12-01) |
 
-Lessons 29–38 break one piece each: the judge, guidance, the velocity, the latent's scale, a
+Lessons 29–39 break one piece each: the judge, guidance, the velocity, the latent's scale, a
 held-out phrasing, the contrastive targets, the side the padding goes on, the sign of the
-adversary, which way is up in a picture, and a judge that looks without measuring.
+adversary, which way is up in a picture, a judge that looks without measuring, and a collision
+that forgets to ask whether the shapes are approaching.
 
 ```mermaid
 flowchart LR
@@ -33,7 +35,8 @@ flowchart LR
     G1 --> G4["G4 text to image<br/>(G4a-c built,<br/>sharper photos)"]
     G3 --> G4
     G4 --> G5["G5 short videos<br/>of moving shapes (built)"]
-    G5 --> G5b["G5b bouncing shapes:<br/>physics from two frames (built)"]
+    G5 --> G5b["G5b bouncing shapes:<br/>physics from the first frames (built)"]
+    G5b --> G5c["G5c collisions:<br/>shapes bounce off each other (built)"]
 ```
 
 It is the audio codec of [chapter 21](21-audio.md) turned sideways: strided convolutions
@@ -1552,8 +1555,25 @@ python -m aksharallm.pictures bounce-compare logs/pictures/bounce-flow-bounce-sh
 ```
 
 A report in the collide world splits seen clips by whether two shapes meet in the judged frames
-(`colliding` / `apart`) rather than by whether they bounce, since nearly all do. Running started
-2026-12-01; the result goes here.
+(`colliding` / `apart`) rather than by whether they bounce, since nearly all do.
+
+**Measured before training (2026-12-01).** The 1,140 test clips (900 seen, of which 547 have a
+collision in frames 4-8 and 353 do not; 120 purple triangles; 120 colliding triangles):
+
+| seen clips | true clips through ae-shapes | walls only | straight on | flow-bounce-shapes3 (never saw a collision) |
+|---|---|---|---|---|
+| apart (353) | 100% | **100%** | 1.7% | 81.3% (median 1.41 px) |
+| colliding (547) | 100% | **4.0%** | 0% | **2.9%** (median 6.70 px; looks right 22.7%) |
+| held out: triangles colliding | 100% | 3.3% | 0% | 0.8% (median 10.2 px) |
+
+The autoencoder loses nothing (the ceiling is 100% in every group), so every miss is the model's.
+The bounce model does in this world exactly what it did in its own wherever the shapes stay apart
+(81%, against 84.5% on its own non-bouncing clips), and fails in two ways where they meet: its
+error grows from 0.7 px to 10 px over the five judged frames, about what passing through each
+other costs, and only 23% of the colliding clips *look* right in every frame, because its corpus
+never put two shapes this close and it draws them merged or miscounted. It does worse than the
+walls-only physics (2.9 vs 4.0%). The collide model is training (started 2026-12-01 09:57); its
+paired comparison goes here.
 
 ## Traps to keep
 
