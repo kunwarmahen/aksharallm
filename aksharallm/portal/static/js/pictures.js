@@ -311,7 +311,7 @@ async function showBounceReport(name) {
     return;
   }
   const r = await api(`/api/pictures/report?name=${encodeURIComponent(name)}`);
-  const walls = r.world === 'collide';      // G5c: split by whether two shapes meet; a third baseline
+  const walls = !!r.world && r.world !== 'bounce';      // G5c: split by whether two shapes meet; a third baseline
   const rows = [...(walls ? COLLIDE_ROWS : BOUNCE_ROWS).map(([l, k]) => [l, r[k]]),
     ...Object.entries(r.held_out || {}).map(([k, v]) => [`held out: ${k}`, v])];
   $('#pc-bounce-table').innerHTML = '<thead><tr><th></th><th>clips</th><th>all</th><th>looks right</th>'

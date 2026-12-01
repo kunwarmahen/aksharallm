@@ -1,0 +1,65 @@
+# G5c with an ANGLE held out (docs/26 § "G5c: collisions" → "A held-out angle"): flow-collide-shapes
+# with the corpus and its latents changed and nothing else (a test pins it). Every shape and
+# colour collides in training; held out are near-vertical collisions (one shape hitting another
+# from above or below, within 20 degrees). Holding out a shape or a colour cannot test the rule,
+# because two shapes that come close always collide, so a shape held out of collisions is also
+# never seen close up; this one is. The control is flow-collide-shapes, which saw such
+# collisions, judged on the same clips (--world collide-angle).
+#
+#   python -m aksharallm.pictures bounces --world collide-angle          # data/vision/collide-angle48k
+#   python -m aksharallm.pictures bounce-read --world collide-angle      # judge exact
+#   python -m aksharallm.pictures video-latents ae-shapes --corpus data/vision/collide-angle48k \
+#       --out data/pictures/latents-ae-shapes-collide-angle48k
+#   scripts/audio.sh flow-collide-angle-shapes
+#   python -m aksharallm.pictures bounce-report flow-collide-angle-shapes
+#   python -m aksharallm.pictures bounce-report flow-collide-shapes --world collide-angle
+name: flow-collide-angle-shapes
+
+flow:
+  space: latent
+  image_size: 8           # set from the latents (8 frames x 8 channels x 8x8)
+  channels: 8
+  frames: 8
+  context_frames: 3       # frames 1-3 given (the real ones); 4-8 predicted
+  patch: 1                # one token per latent cell: 8 x 64 = 512 tokens
+  d_model: 512
+  n_layers: 12
+  n_heads: 8
+  dropout: 0.0
+  cfg_drop: 0.1
+  sample_steps: 50
+  tokenizer: checkpoints/ae-shapes/ckpt_best.pt       # wrote the latents, decodes every frame
+  score_tokenizer: null
+  books: 2
+  text: checkpoints/tiny/ckpt_best.pt
+  text_tokenizer: data/tinystories/tokenizer.json
+  text_len: 12
+
+data:
+  corpus: data/vision/collide-angle48k
+  latents: data/pictures/latents-ae-shapes-collide-angle48k
+  codes: none
+
+optim:
+  lr: 3.0e-4
+  min_lr_ratio: 0.1
+  warmup_steps: 1000
+  weight_decay: 0.0
+  beta1: 0.9
+  beta2: 0.99
+  grad_clip: 1.0
+  schedule: cosine
+
+train:
+  out_dir: checkpoints/flow-collide-angle-shapes
+  batch_size: 64
+  max_steps: 30000
+  eval_every: 1000
+  eval_batches: 8
+  sample_every: 5000
+  sample_k: 2
+  sample_guidance: 1.0
+  ckpt_every: 2000
+  log_every: 50
+  seed: 1337
+  resume: auto

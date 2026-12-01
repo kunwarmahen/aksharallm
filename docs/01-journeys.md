@@ -905,7 +905,10 @@ model, which never saw a collision, and the **walls only** baseline. First run (
 2 h 55 min): it follows the collision in **94%** of frames against the bounce model's 3%, but
 only 3.3% of colliding clips stay within 2 px (bounce model 2.9%, walls only 4.0%), and colliding
 triangles, never trained, follow in only 44%: it learned which way shapes turn, not the outgoing
-speed to a pixel, and not independently of the shape ([doc 26](26-pictures.md) § G5c). In the
+speed to a pixel, and not independently of the shape ([doc 26](26-pictures.md) § G5c). Two follow-ups: twice the
+steps (`scripts/audio.sh flow-collide-shapes-long`), and a held-out collision angle
+(`bounces --world collide-angle`, then `scripts/audio.sh flow-collide-angle-shapes`), which tests
+the rule on shapes training saw collide. In the
 portal: Pictures → Bouncing shapes (G5b) and collisions (G5c), world *collide*.
 
 **How you know G2 worked:** first run, 56 minutes on the card: 99% of seen captions and 100% of

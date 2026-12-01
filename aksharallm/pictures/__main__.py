@@ -695,7 +695,8 @@ def cmd_video_report(args) -> int:
 
 def cmd_bounces(args) -> int:
     from .bounce import bounce_corpus
-    out = args.out or ("data/vision/collide48k" if args.world == "collide" else "data/vision/bounce48k")
+    out = args.out or {"bounce": "data/vision/bounce48k", "collide": "data/vision/collide48k",
+                       "collide-angle": "data/vision/collide-angle48k"}[args.world]
     bounce_corpus(out, n_clips=args.n, seed=args.seed, world=args.world)
     return 0
 
@@ -706,16 +707,17 @@ def _trained_world(blob: dict) -> str:
     m = _root() / corpus / "manifest.json" if corpus else None
     if m and m.exists():
         facts = json.loads(m.read_text()).get("facts") or [{}]
-        return "collide" if facts[0].get("motion") == "collide" else "bounce"
+        from .bounce import world_of
+        return world_of(facts[0])
     return "bounce"
 
 
 def _print_bounce(rep: dict) -> None:
-    if rep.get("world") != "collide":
+    if rep.get("world", "bounce") == "bounce":
         print("                         n     all   looks  within  median  | straight on  frozen")
     rows = [("seen", rep["seen"]), ("  bouncing", rep["seen_bouncing"]),
             ("  not bouncing", rep["seen_straight"])]
-    walls = rep.get("world") == "collide"
+    walls = rep.get("world", "bounce") != "bounce"
     if walls:     # G5c: the split that matters is whether two shapes meet
         rows = [("seen", rep["seen"]), ("  colliding", rep.get("seen_colliding")),
                 ("  apart", rep.get("seen_apart"))]
@@ -1054,14 +1056,14 @@ def main(argv=None) -> int:
     s.add_argument("--out", default=None, help="default data/vision/bounce48k (collide48k)")
     s.add_argument("--n", type=int, default=48000)
     s.add_argument("--seed", type=int, default=0)
-    s.add_argument("--world", choices=("bounce", "collide"), default="bounce",
+    s.add_argument("--world", choices=("bounce", "collide", "collide-angle"), default="bounce",
                    help="collide (G5c): the shapes also bounce off each other")
     s.set_defaults(fn=cmd_bounces)
     s = sub.add_parser("bounce-read", help="G5b: the judge and the baselines on the test set's "
                        "true clips (must be 100%%), or through an autoencoder")
     s.add_argument("--through", default=None, help="an autoencoder: the ceiling for drawings")
     s.add_argument("--device", default="cpu")
-    s.add_argument("--world", choices=("bounce", "collide"), default="bounce")
+    s.add_argument("--world", choices=("bounce", "collide", "collide-angle"), default="bounce")
     s.set_defaults(fn=cmd_bounce_read)
     s = sub.add_parser("bounce-report", help="G5b: predict every test clip from its first given "
                        "frames and judge it against the physics")
@@ -1073,7 +1075,7 @@ def main(argv=None) -> int:
     s.add_argument("--judge-from", type=int, default=None, metavar="FRAME",
                    help="judge from this frame number (1-8) on; default: the first one the model "
                         "draws. Pair a 2-frame model with a 3-frame one with --judge-from 4")
-    s.add_argument("--world", choices=("bounce", "collide"), default=None,
+    s.add_argument("--world", choices=("bounce", "collide", "collide-angle"), default=None,
                    help="the test clips' world; default the one the model trained in. "
                         "--world collide on a bounce model: what never seeing a collision costs")
     s.set_defaults(fn=cmd_bounce_report)

@@ -163,6 +163,8 @@ LAUNCHERS: dict[str, dict] = {
     "flow-bounce-shapes3": {"script": "scripts/audio.sh", "args": ["flow-bounce-shapes3"]},
     "flow-bounce-shapes4": {"script": "scripts/audio.sh", "args": ["flow-bounce-shapes4"]},
     "flow-collide-shapes": {"script": "scripts/audio.sh", "args": ["flow-collide-shapes"]},
+    "flow-collide-shapes-long": {"script": "scripts/audio.sh", "args": ["flow-collide-shapes-long"]},
+    "flow-collide-angle-shapes": {"script": "scripts/audio.sh", "args": ["flow-collide-angle-shapes"]},
     # The speech recogniser (Phase 7, docs/23): same launcher, an `asr:` config.
     "asr-synth": {"script": "scripts/audio.sh", "args": ["asr-synth"]},
     "asr-libri100": {"script": "scripts/audio.sh", "args": ["asr-libri100"]},

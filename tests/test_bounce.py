@@ -380,3 +380,54 @@ def test_following_the_collision_tells_the_physics_from_passing_through():
     assert r["seen"]["follows"] == 1.0 and r["seen"]["follow_frames"] == len(f_true)
     assert "follows" not in B.score(B.test_set(n_seen=6, n_each=1), *(2 * [np.stack(
         [B.render_bounce(it["fact"], it["seed"]) for it in B.test_set(n_seen=6, n_each=1)])]))["seen"]
+
+
+# ---- G5c: an angle held out -----------------------------------------------------------------
+
+def test_a_collision_is_labelled_by_the_angle_of_contact():
+    # one shape straight above another, closing: the line of centres is vertical
+    path, ev = B.trajectory(np.array([[16.0, 32.0], [48.0, 32.0]]), np.array([[4.0, 0.0], [-4.0, 0.0]]),
+                            collide=True, frames=6)
+    assert {w for _, _, w in ev if w.startswith("shape")} == {"shape-v"}
+    assert B.collides(ev) and B.collides_vertically(ev)
+    # side by side: horizontal, an ordinary collision
+    path, ev = B.trajectory(np.array([[32.0, 16.0], [32.0, 48.0]]), np.array([[0.0, 4.0], [0.0, -4.0]]),
+                            collide=True, frames=6)
+    assert {w for _, _, w in ev if w.startswith("shape")} == {"shape"}
+    assert B.collides(ev) and not B.collides_vertically(ev)
+
+
+def test_the_angle_corpus_holds_no_vertical_collision_and_every_shape_collides(tmp_path):
+    man = B.bounce_corpus(tmp_path, n_clips=200, world="collide-angle", progress=None)
+    collided_shapes = set()
+    for f, s in zip(man.facts, man.seeds):
+        assert f["motion"] == "collide-angle" and (f["colour"], f["shape"]) != ("purple", "triangle")
+        _, ev = B.path_of(f, s)
+        assert not B.collides_vertically(ev)
+        if B.collides(ev):
+            collided_shapes.add(f["shape"])
+    assert collided_shapes == {"circle", "square", "triangle"}     # unlike the collide world
+    items = B.test_set(n_seen=20, n_each=8, world="collide-angle")
+    vert = [it for it in items if it["group"] == "vertical collisions"]
+    assert vert and all(B.collides_vertically(B.path_of(it["fact"], it["seed"])[1], 3) for it in vert)
+
+
+def test_the_angle_world_is_the_collide_world_s_physics():
+    for it in B.test_set(n_seen=10, n_each=2, world="collide-angle"):
+        same = dict(it["fact"], motion="collide")
+        assert np.array_equal(B.path_of(it["fact"], it["seed"])[0], B.path_of(same, it["seed"])[0])
+
+
+def test_the_collide_follow_ups_change_one_thing_each():
+    from aksharallm.config import config_to_dict
+    from aksharallm.pictures.train_flow import load_flow_config
+
+    def flat(name):
+        d = config_to_dict(load_flow_config(f"configs/{name}.yaml"))
+        d.pop("name")
+        d["train"].pop("out_dir")
+        return {f"{k}.{kk}": v for k, sub in d.items() for kk, v in sub.items()}
+    a = flat("flow-collide-shapes")
+    b, c = flat("flow-collide-shapes-long"), flat("flow-collide-angle-shapes")
+    assert {k for k in a if a[k] != b[k]} == {"train.max_steps"} and b["train.max_steps"] == 60000
+    assert {k for k in a if a[k] != c[k]} == {"data.corpus", "data.latents"}

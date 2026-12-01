@@ -43,6 +43,13 @@ depend on the shape, so a model that learned the rule rather than a picture of i
 over). A third baseline, `walls only`, is the bounce world's physics run from the given frames:
 exactly right unless two shapes meet, so beating it is what learning collisions means.
 
+**collide-angle** (`world="collide-angle"`): the same physics, but every shape and colour
+collides in training, and held out instead are **near-vertical collisions**, one shape hitting
+another from above or below (the line between centres within `VERTICAL_DEG` of vertical, recorded
+as `"shape-v"`). A held-out clip's shapes are ones training saw collide and close up, which a
+shape or colour held out of collisions cannot be: in this world two shapes that come close
+always collide, so holding a shape out of collisions also holds it out of being seen close up.
+
 ```mermaid
 flowchart LR
     S["start + velocities<br/>(seeded)"] --> P["trajectory:<br/>straight lines,<br/>reflected at walls"]
@@ -81,7 +88,7 @@ TOL = 2.0
 TOLS = (1.0, 2.0, 3.0, 4.0)             # the report also gives the verdict at these
 WALLS = ("top", "bottom", "left", "right")
 #: The two worlds: walls only (G5b), walls and each other (G5c). A fact's `motion` names its world.
-WORLDS = ("bounce", "collide")
+WORLDS = ("bounce", "collide", "collide-angle")
 #: G5c: centre-to-centre distance at which two shapes collide. A square's corner reaches
 #: RADIUS * sqrt(2) from its centre, so two squares meeting corner to corner need more than
 #: 2 * 1.42 * RADIUS (16.3 px); this leaves a visible gap whatever the shapes and the angle.
@@ -89,7 +96,10 @@ CONTACT = 2 * RADIUS + 2 * MARGIN + 3
 #: Collision detection steps per frame (a shape moves at most ~0.4 px a sub-step).
 SUBSTEPS = 20
 #: G5c: frames with no event at all (wall or collision), so three given frames read velocities.
-CLEAN = {"bounce": CONTEXT, "collide": 3}
+CLEAN = {"bounce": CONTEXT, "collide": 3, "collide-angle": 3}
+#: collide-angle: a collision whose line of centres is within this many degrees of vertical (one
+#: shape hitting another from above or below) is recorded as "shape-v" and held out of training.
+VERTICAL_DEG = 20.0
 
 
 def _lo_hi(size: int = IMAGE_SIZE) -> tuple[float, float]:
@@ -98,7 +108,14 @@ def _lo_hi(size: int = IMAGE_SIZE) -> tuple[float, float]:
 
 
 def world_of(fact: dict) -> str:
-    return "collide" if fact.get("motion") == "collide" else "bounce"
+    """A fact's world is its motion: bounce (walls only), collide, or collide-angle (collide's
+    physics with near-vertical collisions held out)."""
+    m = fact.get("motion")
+    return m if m in WORLDS else "bounce"
+
+
+def collides_world(world: str) -> bool:
+    return world != "bounce"
 
 
 def start_state(count: int, seed: int, size: int = IMAGE_SIZE) -> tuple[np.ndarray, np.ndarray]:
@@ -163,7 +180,8 @@ def _collide_path(p0, v0, size, frames):
                         u = d / dist
                         k = float((v[i] - v[j]) @ u)
                         v[i], v[j] = v[i] - k * u, v[j] + k * u
-                        events += [(t, i, "shape"), (t, j, "shape")]
+                        w = "shape-v" if abs(u[1]) < np.sin(np.radians(VERTICAL_DEG)) else "shape"
+                        events += [(t, i, w), (t, j, w)]
         out.append(p.copy())
     return np.stack(out), events
 
@@ -171,12 +189,18 @@ def _collide_path(p0, v0, size, frames):
 def path_of(fact: dict, seed: int, size: int = IMAGE_SIZE):
     """`(path, events)` of a stored clip, in its own world."""
     return trajectory(*start_state(fact["count"], seed, size), size,
-                      collide=world_of(fact) == "collide")
+                      collide=collides_world(world_of(fact)))
 
 
 def collides(events, start: int = 0) -> bool:
     """Do two shapes meet in frames `start` onward?"""
-    return any(w == "shape" and t >= start for t, _, w in events)
+    return any(w.startswith("shape") and t >= start for t, _, w in events)
+
+
+def collides_vertically(events, start: int = 0) -> bool:
+    """collide-angle: does one shape hit another from (nearly) above or below in frames
+    `start` onward?"""
+    return any(w == "shape-v" and t >= start for t, _, w in events)
 
 
 def _apart(path: np.ndarray) -> bool:
@@ -199,7 +223,7 @@ def state_of(fact: dict, seed: int, size: int = IMAGE_SIZE):
     events, seed_used)`; the corpus stores `seed_used`, so this is exact."""
     world = world_of(fact)
     for s in range(seed, seed + 10_000):
-        if world == "collide":
+        if collides_world(world):
             p0 = start_state(fact["count"], s, size)[0]
             if not _apart_by(p0[None], CONTACT + 1):      # start well apart, then anything goes
                 continue
@@ -236,6 +260,8 @@ def held_out(fact: dict, events=None) -> str | None:
     None."""
     if (fact["colour"], fact["shape"]) == ("purple", "triangle"):
         return "purple triangles"
+    if world_of(fact) == "collide-angle":
+        return "vertical collisions" if events and collides_vertically(events) else None
     if world_of(fact) == "collide":
         if fact["shape"] == "triangle" and events and collides(events):
             return "triangles colliding"
@@ -246,9 +272,10 @@ def held_out(fact: dict, events=None) -> str | None:
 
 
 GROUPS = ("purple triangles", "circles off the top")
-GROUPS_OF = {"bounce": GROUPS, "collide": ("purple triangles", "triangles colliding")}
+GROUPS_OF = {"bounce": GROUPS, "collide": ("purple triangles", "triangles colliding"),
+             "collide-angle": ("purple triangles", "vertical collisions")}
 #: Shapes in a clip: collisions need two.
-COUNTS = {"bounce": (1, MAX_COUNT), "collide": (2, MAX_COUNT)}
+COUNTS = {"bounce": (1, MAX_COUNT), "collide": (2, MAX_COUNT), "collide-angle": (2, MAX_COUNT)}
 
 
 def groups_in(items: list[dict]) -> tuple[str, ...]:
@@ -298,7 +325,7 @@ def bounce_corpus(out_dir: str | Path, *, n_clips: int = 48000, seed: int = 0,
     out.mkdir(parents=True, exist_ok=True)
     man.save(out / "manifest.json")
     if progress:
-        progress(f"{n_clips:,} {'colliding' if world == 'collide' else 'bouncing'} clips of "
+        progress(f"{n_clips:,} {'colliding' if collides_world(world) else 'bouncing'} clips of "
                  f"{FRAMES} frames, holding out {' and '.join(GROUPS_OF[world])} -> "
                  f"{out}/manifest.json (pixels rendered on demand)")
     return man
@@ -331,6 +358,7 @@ def test_set(n_seen: int = 900, n_each: int = 120, seed: int = 7,
             f["shape"] = "circle"
         elif g_try == "triangles colliding":
             f["shape"] = "triangle"
+        # "vertical collisions" needs no change to the fact: chance supplies them
         _, events, s = state_of(f, 900_000_007 + i * 100)
         g = held_out(f, events) or "seen"     # (state_of allows no bounce before frame 3)
         if g == g_try and len(got[g]) < want[g]:
@@ -447,14 +475,14 @@ def score(items: list[dict], drawn: np.ndarray, true: np.ndarray, given: int = C
         raise ValueError(f"cannot judge frame {start + 1}: the model was given it")
     rows = [judge(d, t, it["fact"], start) for d, t, it in zip(drawn, true, items)]
     world = world_of(items[0]["fact"]) if items else "bounce"
-    kinds = ("straight on", "frozen") + (("walls only",) if world == "collide" else ())
+    kinds = ("straight on", "frozen") + (("walls only",) if collides_world(world) else ())
     base = {k: [baseline(it["fact"], it["seed"], k, given, start) for it in items] for k in kinds}
     bounced = [bounces_from(it, start) for it in items]
     met = [collides_from(it, start) for it in items]
 
     judged = [it | {"bounces": b, "meets": m}                # events in the judged frames
               for it, b, m in zip(items, bounced, met)]
-    fol = ([follows(d, it, given, start) for d, it in zip(drawn, items)] if world == "collide"
+    fol = ([follows(d, it, given, start) for d, it in zip(drawn, items)] if collides_world(world)
            else [[] for _ in items])
 
     def share(sel):
@@ -480,7 +508,7 @@ def score(items: list[dict], drawn: np.ndarray, true: np.ndarray, given: int = C
                 # G5c: share of after-collision frames whose shapes are closer to the physics
                 # than to passing through each other (None outside the collide world)
                 **({"follows": (float(np.mean(f)) if (f := [x for i in idx for x in fol[i]]) else None),
-                    "follow_frames": len(f)} if world == "collide" else {})}
+                    "follow_frames": len(f)} if collides_world(world) else {})}
     out = {"seen": share(lambda it: it["group"] == "seen"),
            "seen_bouncing": share(lambda it: it["group"] == "seen" and it["bounces"]),
            "seen_straight": share(lambda it: it["group"] == "seen" and not it["bounces"]),
@@ -489,7 +517,7 @@ def score(items: list[dict], drawn: np.ndarray, true: np.ndarray, given: int = C
            # each clip's worst distance from the physics (None: a shape missing or extra)
            "worst": [None if r["error"] is None else round(r["error"], 2) for r in rows],
            "world": world}
-    if world == "collide":
+    if collides_world(world):
         out["seen_colliding"] = share(lambda it: it["group"] == "seen" and it["meets"])
         out["seen_apart"] = share(lambda it: it["group"] == "seen" and not it["meets"])
     return out
@@ -554,7 +582,7 @@ def gallery(true: np.ndarray, drawn: np.ndarray, rep: dict, stem: Path) -> list[
     world = world_of(items[0]["fact"])
     for g in ("seen", *groups_in(items)):     # clips where the physics matters
         pick += [i for i, it in enumerate(items) if it["group"] == g and
-                 (collides_from(it, rep.get("judged_from", CONTEXT)) if world == "collide"
+                 (collides_from(it, rep.get("judged_from", CONTEXT)) if collides_world(world)
                   else it["bounces"])][:4]
     pairs = np.stack([x for i in pick for x in (true[i], drawn[i])])
     write_png(f"{stem}-pairs.png", strip(pairs, scale=2))
@@ -576,7 +604,7 @@ def compare(a: dict, b: dict) -> dict:
     met = [collides_from(it, fa) for it in a["items"]]
     groups = {"seen": lambda it: it["group"] == "seen",
               "seen, bouncing": lambda it: it["group"] == "seen" and bounced[it["_i"]]}
-    if world_of(a["items"][0]["fact"]) == "collide":
+    if collides_world(world_of(a["items"][0]["fact"])):
         groups["seen, colliding"] = lambda it: it["group"] == "seen" and met[it["_i"]]
     groups |= {g: (lambda it, g=g: it["group"] == g) for g in groups_in(a["items"])}
     for name, sel in groups.items():

@@ -206,10 +206,12 @@ CORPUS=$(echo "$CORPORA" | head -1)
 picture_corpus() {
     local c=$1
     if [ "$c" = "data/vision/bounce48k" ] || [ "$c" = "data/vision/collide48k" ] \
-            || grep -qsE '"motion": "(bounce|collide)"' "$c/manifest.json"; then
+            || [ "$c" = "data/vision/collide-angle48k" ] \
+            || grep -qsE '"motion": "(bounce|collide|collide-angle)"' "$c/manifest.json"; then
         # G5b/G5c: bouncing (and colliding) shapes, judged against the simulator on a fixed test set
         local world=bounce
         { [ "$c" = "data/vision/collide48k" ] || grep -qs '"motion": "collide"' "$c/manifest.json"; } && world=collide
+        { [ "$c" = "data/vision/collide-angle48k" ] || grep -qs '"motion": "collide-angle"' "$c/manifest.json"; } && world=collide-angle
         if [ ! -s "$c/manifest.json" ]; then
             echo "    $c is missing. Writing 48,000 $world-clip descriptions..."
             $PY -m aksharallm.pictures bounces --world $world --out "$c" || exit 1
@@ -456,7 +458,7 @@ elif [ "$KIND" = picture ]; then
     echo "    measure: $PY -m aksharallm.pictures report $(basename "$RUN_DIR")"
 elif [ "$KIND" = clip ]; then
     echo "    measure: $PY -m aksharallm.pictures clip-report $(basename "$RUN_DIR")"
-elif [ "$KIND" = flow ] && grep -qsE '"motion": "(bounce|collide)"' "$CORPUS/manifest.json"; then
+elif [ "$KIND" = flow ] && grep -qsE '"motion": "(bounce|collide|collide-angle)"' "$CORPUS/manifest.json"; then
     echo "    measure: $PY -m aksharallm.pictures bounce-report $(basename "$RUN_DIR")"
 elif [ "$KIND" = flow ] && grep -qs '"kind": "videos"' "$CORPUS/manifest.json"; then
     echo "    measure: $PY -m aksharallm.pictures video-report $(basename "$RUN_DIR") --guidance 1"

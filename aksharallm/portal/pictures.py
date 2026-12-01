@@ -235,8 +235,11 @@ class Pictures:
         lat = self.root / "data/pictures/latents-ae-shapes-bounce48k/latents.npy"
         cm = self.root / "data/vision/collide48k/manifest.json"           # G5c
         clat = self.root / "data/pictures/latents-ae-shapes-collide48k/latents.npy"
+        am = self.root / "data/vision/collide-angle48k/manifest.json"
+        alat = self.root / "data/pictures/latents-ae-shapes-collide-angle48k/latents.npy"
         return {"ready": m.is_file(), "latents": lat.is_file(),
-                "collide": {"ready": cm.is_file(), "latents": clat.is_file()}}
+                "collide": {"ready": cm.is_file(), "latents": clat.is_file()},
+                "angle": {"ready": am.is_file(), "latents": alat.is_file()}}
 
     def video_corpus(self) -> dict:
         m = self.root / "data/vision/videos48k/manifest.json"
@@ -576,8 +579,8 @@ class Pictures:
                 raise JobError("guidance 0–10")
             argv = ["bounce-report", rel, "--guidance", f"{guidance:g}", "--device", "cpu"]
             world = spec.get("world") or None
-            if world not in (None, "bounce", "collide"):
-                raise JobError("world: bounce or collide")
+            if world not in (None, "bounce", "collide", "collide-angle"):
+                raise JobError("world: bounce, collide or collide-angle")
             if world:
                 argv += ["--world", world]
             frm = spec.get("judge_from")
@@ -589,13 +592,13 @@ class Pictures:
                                          f"their given frames, guidance {guidance:g}"
                                          + (f", judged from frame {int(frm)}" if frm else "")
                                          + (f", {world} world" if world else ""))
-        if kind in ("bounces", "bounce-read") and spec.get("world") not in (None, "", "bounce", "collide"):
-            raise JobError("world: bounce or collide")
+        if kind in ("bounces", "bounce-read") and spec.get("world") not in (None, "", "bounce", "collide", "collide-angle"):
+            raise JobError("world: bounce, collide or collide-angle")
         world = spec.get("world") or "bounce"
         if kind == "bounces":
             return self.jobs.start(["bounces", "--world", world],
-                                   f"write the {'colliding' if world == 'collide' else 'bouncing'}"
-                                   "-shapes corpus" + (" (~10 min)" if world == "collide" else " (~5 min)"))
+                                   f"write the {'bouncing' if world == 'bounce' else world}"
+                                   "-shapes corpus" + (" (~5 min)" if world == "bounce" else " (~15 min)"))
         if kind == "bounce-read":
             through = str(spec.get("through") or "")
             argv = ["bounce-read", "--world", world]

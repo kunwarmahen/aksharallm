@@ -1624,6 +1624,39 @@ differently (a colour rather than a shape), which separates "never saw this shap
 One bookkeeping note: `follows` was added after the queue's reports were written, so both collide
 reports were re-made with it (same seed and clips; every other number identical).
 
+### Longer, and a held-out angle (queued 2026-12-01)
+
+Two follow-ups, each one change from `flow-collide-shapes` (a test pins both):
+
+* **`flow-collide-shapes-long`: 60,000 steps instead of 30,000.** Its val was still falling at
+  30k. If the colliding clips within 2 px move well above 3%, the outgoing velocity was a matter of
+  training; if they do not, it is the model's size or the latent, as moving shapes taught (size,
+  not steps). Paired with `flow-collide-shapes` on the same clips.
+* **`flow-collide-angle-shapes`: a held-out collision angle.** The obvious transfer test, holding
+  out a colour from collisions the way the triangles were held out, has the triangles' confound
+  built in: every shape in a clip shares one colour and one shape, and in this world two shapes
+  that come close always collide, so a colour held out of collisions is also a colour never seen
+  close up. The `collide-angle` world (same physics, a test pins it) instead lets every shape and
+  colour collide in training and holds out **near-vertical collisions**, one shape hitting another
+  from above or below (the line between their centres within 20° of vertical; the simulator labels
+  those contacts `shape-v`). The held-out clips' shapes are ones training saw collide and close
+  up, so a miss there is about the rule. The control is `flow-collide-shapes`, which did see such
+  collisions, judged on the same clips (`--world collide-angle`). The judge is exact on the true
+  clips; walls only gets 2.5% of the held-out group.
+
+```bash
+scripts/audio.sh flow-collide-shapes-long
+python -m aksharallm.pictures bounce-report flow-collide-shapes-long
+python -m aksharallm.pictures bounces --world collide-angle         # data/vision/collide-angle48k
+python -m aksharallm.pictures video-latents ae-shapes --corpus data/vision/collide-angle48k \
+    --out data/pictures/latents-ae-shapes-collide-angle48k
+python -m aksharallm.pictures bounce-report flow-collide-shapes --world collide-angle    # control
+scripts/audio.sh flow-collide-angle-shapes
+python -m aksharallm.pictures bounce-report flow-collide-angle-shapes
+```
+
+Both are queued for 2026-12-01; their results go here.
+
 ## Traps to keep
 
 1. **A score that borrows a name it does not earn.** There is no FID here: FID needs a
@@ -1747,14 +1780,19 @@ embedding always built, the corpus keeping held-out clips, the compare not route
 survivor was an equivalent check and was removed. [Lesson 38](lessons/38-physics.md) makes the
 judge look without measuring.
 
-G5c adds seven to `tests/test_bounce.py` (25): a head-on collision swaps the velocities and a
+G5c adds eleven to `tests/test_bounce.py` (29): a head-on collision swaps the velocities and a
 glancing one keeps momentum and energy (and passes straight through without `collide`); a pair
 already separating inside contact distance does not collide again; no two shapes ever get close
 enough to touch on screen; the collide test set is clean in its given frames, judged exactly, and
 walls only is exact where the shapes stay apart and wrong where they meet; the collide corpus
 holds no colliding triangle and still holds triangles; the collide config changes only its
 data; and `follows` scores the true clips 1.0 and a clip whose shapes pass through each other 0.0
-(two more mutants red: the comparison reversed, the 3 px gap filter dropped). Seven mutants went red (the impulse's sign, contact too close, two clean frames, colliding
+(two more mutants red: the comparison reversed, the 3 px gap filter dropped); a collision is
+labelled by its angle of contact (vertical `shape-v`, horizontal `shape`, both still collisions);
+the angle corpus holds no vertical collision while every shape collides; the angle world's physics
+is the collide world's; and the two follow-up configs change one thing each (three more mutants
+red: the angle test reversed, a vertical contact not counted as a collision, vertical collisions
+not held out). Seven mutants went red (the impulse's sign, contact too close, two clean frames, colliding
 triangles not held out, walls only falling back to straight on, collisions ignored when a clip is
 rendered, and the approach test removed, which survived the first five tests and is what the
 separating-pair test was written for). [Lesson 39](lessons/39-collisions.md) removes it.
