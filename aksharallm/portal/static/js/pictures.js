@@ -300,6 +300,7 @@ async function videoCompare() {
 }
 
 const BOUNCE_ROWS = [['seen', 'seen'], ['  bouncing', 'seen_bouncing'], ['  not bouncing', 'seen_straight']];
+const COLLIDE_ROWS = [['seen', 'seen'], ['  colliding', 'seen_colliding'], ['  apart', 'seen_apart']];
 
 async function showBounceReport(name) {
   if (!name) {
@@ -310,17 +311,20 @@ async function showBounceReport(name) {
     return;
   }
   const r = await api(`/api/pictures/report?name=${encodeURIComponent(name)}`);
-  const rows = [...BOUNCE_ROWS.map(([l, k]) => [l, r[k]]),
+  const walls = r.world === 'collide';      // G5c: split by whether two shapes meet; a third baseline
+  const rows = [...(walls ? COLLIDE_ROWS : BOUNCE_ROWS).map(([l, k]) => [l, r[k]]),
     ...Object.entries(r.held_out || {}).map(([k, v]) => [`held out: ${k}`, v])];
   $('#pc-bounce-table').innerHTML = '<thead><tr><th></th><th>clips</th><th>all</th><th>looks right</th>'
-    + `<th>within ${r.tol} px</th><th>median error</th><th>error, frame ${(r.judged_from ?? r.context) + 1} → 8</th><th>all, within 1 / 2 / 3 / 4 px</th><th>straight on</th><th>frozen</th></tr></thead><tbody>`
+    + `<th>within ${r.tol} px</th><th>median error</th><th>error, frame ${(r.judged_from ?? r.context) + 1} → 8</th><th>all, within 1 / 2 / 3 / 4 px</th><th>straight on</th><th>frozen</th>${walls ? '<th>walls only</th>' : ''}</tr></thead><tbody>`
     + rows.filter(([, g]) => g).map(([label, g]) => `<tr><td>${escHtml(label)}</td><td>${fmt.int(g.n)}</td>`
       + `<td>${pct(g.all)}</td><td>${pct(g.looks)}</td><td>${pct(g.where)}</td>`
       + `<td>${g.median_error == null ? '–' : fmt.num(g.median_error, 2) + ' px'}</td>`
       + `<td>${(g.error_by_frame || []).length ? (g.error_by_frame.map((e) => (e == null ? '–' : fmt.num(e, 1)))).filter((_, i, a) => i === 0 || i === a.length - 1).join(' → ') + ' px' : '–'}</td>`
       + `<td>${g.all_at ? Object.values(g.all_at).map(pct).join(' / ') : '–'}</td>`
-      + `<td>${pct(g['straight on'])}</td><td>${pct(g.frozen)}</td></tr>`).join('') + '</tbody>';
-  $('#pc-bounce-note').innerHTML = `step ${fmt.int(r.step)}, the first ${r.context} frames given, `
+      + `<td>${pct(g['straight on'])}</td><td>${pct(g.frozen)}</td>`
+      + (walls ? `<td>${pct(g['walls only'])}</td>` : '') + '</tr>').join('') + '</tbody>';
+  $('#pc-bounce-note').innerHTML = `${walls ? 'collide world (shapes bounce off each other too): ' : ''}`
+    + `step ${fmt.int(r.step)}, the first ${r.context} frames given, `
     + `judged from frame ${(r.judged_from ?? r.context) + 1}, `
     + `guidance ${r.guidance}. <em>all</em> = right in all judged frames and every shape within `
     + `${r.tol} px of the physics.`;
@@ -363,6 +367,11 @@ function loadBounce(res) {
     ? 'The corpus is not written yet: Write the corpus (~5 min).'
     : v.latents ? 'data/vision/bounce48k and its latents are ready.'
       : 'data/vision/bounce48k is written; its latents are made when the run starts.';
+  const c = v.collide || {};
+  $('#pc-bounce-data').textContent += ' ' + (!c.ready
+    ? 'The collide corpus is not written yet: World collide, then Write the corpus (~10 min).'
+    : c.latents ? 'data/vision/collide48k and its latents are ready.'
+      : 'data/vision/collide48k is written; its latents are made when the run starts.');
   return showBounceReport($('#pc-bounce-report').value || null);
 }
 
@@ -549,9 +558,10 @@ registerTab('pictures', {
       kind: 'bounce-report', checkpoint: $('#pc-bounce-gen').value,
       guidance: Number($('#pc-bounce-g').value),
       judge_from: Number($('#pc-bounce-from').value) || null,
+      world: $('#pc-bounce-world').value || null,
     });
-    $('#pc-bounces').onclick = () => pc.job.start({ kind: 'bounces' });
-    $('#pc-bounce-read').onclick = () => pc.job.start({ kind: 'bounce-read', through: 'checkpoints/ae-shapes/ckpt_best.pt' });
+    $('#pc-bounces').onclick = () => pc.job.start({ kind: 'bounces', world: $('#pc-bounce-world').value || 'bounce' });
+    $('#pc-bounce-read').onclick = () => pc.job.start({ kind: 'bounce-read', world: $('#pc-bounce-world').value || 'bounce', through: 'checkpoints/ae-shapes/ckpt_best.pt' });
     await load().catch((e) => flash(`pictures: ${e.message}`, 'error'));
   },
   leave() { if (pc.job) pc.job.stop(); },

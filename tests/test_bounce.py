@@ -269,3 +269,90 @@ def test_a_frame_before_the_judged_ones_never_counts():
     assert B.judge(drawn, true, it["fact"], start=3)["all"]
     r = B.score([it], drawn[None], true[None], given=2, start=3)
     assert r["seen"]["all"] == 1.0
+
+
+# ---- G5c: collisions ------------------------------------------------------------------------
+
+def test_a_head_on_collision_swaps_the_velocities_and_keeps_momentum_and_energy():
+    # two equal shapes on one row, closing at 4 px a frame each: equal masses swap velocities
+    p0 = np.array([[32.0, 16.0], [32.0, 48.0]])
+    v0 = np.array([[0.0, 4.0], [0.0, -4.0]])
+    path, events = B.trajectory(p0, v0, collide=True, frames=6)
+    assert any(w == "shape" for _, _, w in events)
+    assert np.all(np.diff(path[:, 0, 1])[-1] < 0) and np.all(np.diff(path[:, 1, 1])[-1] > 0)
+    # a glancing one, away from the walls: momentum and energy are both kept
+    p0 = np.array([[30.0, 22.0], [36.0, 42.0]])
+    v0 = np.array([[1.0, 3.0], [-1.5, -2.0]])
+    path, events = B.trajectory(p0, v0, collide=True, frames=5)
+    assert [w for _, _, w in events] == ["shape", "shape"]
+    v_end = path[-1] - path[-2]
+    assert np.allclose(v_end.sum(0), v0.sum(0), atol=1e-9)
+    assert np.isclose((v_end ** 2).sum(), (v0 ** 2).sum(), atol=1e-9)
+    assert not np.allclose(v_end, v0)
+    # and without collide the same start passes straight through (the bounce world, unchanged)
+    path, events = B.trajectory(p0, v0, collide=False, frames=5)
+    assert not events
+
+
+def test_two_shapes_never_get_close_enough_to_touch_on_screen():
+    items = B.test_set(n_seen=60, n_each=10, world="collide")
+    for it in items:
+        path, _ = B.path_of(it["fact"], it["seed"])
+        d = np.sqrt(((path[:, :, None] - path[:, None]) ** 2).sum(-1)) + np.eye(path.shape[1])[None] * 1e9
+        assert d.min() > 2 * 1.42 * B.RADIUS + 1          # two squares corner to corner, plus a pixel
+
+
+def test_the_collide_test_set_is_clean_in_its_given_frames_and_judged_exactly():
+    items = B.test_set(n_seen=60, n_each=10, world="collide")
+    assert {it["group"] for it in items} == {"seen", "purple triangles", "triangles colliding"}
+    for it in items:
+        _, events = B.path_of(it["fact"], it["seed"])
+        assert not any(t < B.CLEAN["collide"] for t, _, _ in events)
+        assert it["fact"]["count"] >= 2
+        if it["group"] == "triangles colliding":
+            assert B.collides_from(it, B.CLEAN["collide"])
+    true = np.stack([B.render_bounce(it["fact"], it["seed"]) for it in items])
+    r = B.score(items, true, true, 3)
+    assert r["world"] == "collide" and r["seen"]["all"] == 1.0
+    assert all(v["all"] == 1.0 for v in r["held_out"].values())
+    # walls only is the bounce world's physics: exact while the shapes stay apart, and wrong
+    # on most clips where two meet, which is what makes it the baseline to beat
+    assert r["seen_apart"]["walls only"] == 1.0
+    assert r["seen_colliding"]["walls only"] < 0.3
+
+
+def test_the_collide_corpus_holds_no_triangle_that_collides(tmp_path):
+    man = B.bounce_corpus(tmp_path, n_clips=150, world="collide", progress=None)
+    tri = 0
+    for f, s in zip(man.facts, man.seeds):
+        assert f["motion"] == "collide" and f["count"] >= 2
+        assert (f["colour"], f["shape"]) != ("purple", "triangle")
+        _, events = B.path_of(f, s)
+        assert not any(t < B.CLEAN["collide"] for t, _, _ in events)
+        if f["shape"] == "triangle":
+            tri += 1
+            assert not B.collides(events)
+    assert tri > 0          # triangles are in training; only their collisions are not
+
+
+def test_the_collide_model_changes_only_its_data():
+    from aksharallm.config import config_to_dict
+    from aksharallm.pictures.train_flow import load_flow_config
+
+    def flat(name):
+        d = config_to_dict(load_flow_config(f"configs/{name}.yaml"))
+        d.pop("name")
+        d["train"].pop("out_dir")
+        return {f"{k}.{kk}": v for k, sub in d.items() for kk, v in sub.items()}
+    a, b = flat("flow-bounce-shapes3"), flat("flow-collide-shapes")
+    assert {k for k in a if a[k] != b[k]} == {"data.corpus", "data.latents"}
+
+
+def test_a_pair_already_separating_inside_contact_distance_does_not_collide_again():
+    # just after a collision two shapes are still closer than CONTACT for a sub-step or two;
+    # only the approach test stops the pair swapping back and sticking together
+    p0 = np.array([[32.0, 32.0 - B.CONTACT / 2 + 0.5], [32.0, 32.0 + B.CONTACT / 2 - 0.5]])
+    v0 = np.array([[0.0, -3.0], [0.0, 3.0]])
+    path, events = B.trajectory(p0, v0, collide=True, frames=3)
+    assert not events
+    assert np.allclose(path[-1] - path[-2], v0)

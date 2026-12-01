@@ -1497,6 +1497,64 @@ after the checkpoint it scored (`ckpt_best`, step 28,000), so it failed and both
 by hand the next morning. A queue should glob the report it just wrote rather than predict its
 name.
 
+## G5c: collisions (2026-12-01)
+
+G5b's shapes met only walls; the corpus redrew any start whose shapes would come near each other.
+G5c lets them meet. Two shapes that touch now bounce off each other **elastically, like equal
+billiard balls**: at contact each keeps the part of its velocity across the line between their
+centres and the two swap the part along it, so momentum and energy are both kept. Physics no
+longer belongs to one shape at a time, and a clip's future depends on where *every* shape is.
+
+```mermaid
+flowchart LR
+    G["frames 1-3 given<br/>(clean: no wall,<br/>no collision)"] --> M["flow model draws<br/>frames 4-8"]
+    S["simulator: walls<br/>+ collisions,<br/>20 sub-steps a frame"] --> J["judge: reader +<br/>every shape within 2 px"]
+    M --> J
+    S --> W["walls only<br/>(G5b's physics)"] --> J
+```
+
+The world is the same box, the same shapes and speeds, with four changes, all in
+`pictures/bounce.py` behind a fact's `motion: collide`, so every G5b number is unchanged:
+
+* **Contact** is at `CONTACT` = 18.5 px between centres, a little more than two shapes need (a
+  square's corner reaches 1.42 radii, so two squares corner to corner need 16.3 px). Shapes
+  therefore never touch on screen and the reader always counts them apart; a test holds every
+  test clip to that.
+* **Sub-steps**: the simulator moves in 20 steps a frame, so contact is found inside a frame,
+  and only a pair that is still *approaching* collides, which stops a pair that has just
+  bounced, and is still inside contact distance, from swapping back and sticking.
+* **Two or three shapes** a clip (collisions need two), and the **first three frames are clean**:
+  no wall, no collision, so three given frames read every velocity exactly. 62% of training
+  clips have a collision, and nearly all a wall bounce too.
+* **Held out**: purple triangles, and **triangles that collide**. Triangles are in training (11%
+  of clips) but only ones that never meet another shape; physics does not depend on the shape,
+  so a model that learned the rule rather than a picture of it carries it over.
+
+The judge is G5b's: count, colour and shape right in every judged frame, and every drawn shape
+within 2 px of the simulator. It is exact on the true clips in every group. A third baseline,
+**walls only**, runs the bounce world's physics from the last two given frames: exactly right
+whenever the shapes stay apart (100% on those seen clips), right on only ~6% of the clips where
+two meet. Beating it on the colliding clips is what learning collisions means. The model is
+`flow-bounce-shapes3` with the corpus and its latents changed (a test pins it), and the control
+is that same three-frame bounce model, which has seen walls and never a collision, judged on the
+same collide clips (`--world collide`), paired clip by clip.
+
+```bash
+python -m aksharallm.pictures bounces --world collide             # data/vision/collide48k, ~15 min
+python -m aksharallm.pictures bounce-read --world collide         # judge exact, three baselines
+python -m aksharallm.pictures video-latents ae-shapes --corpus data/vision/collide48k \
+    --out data/pictures/latents-ae-shapes-collide48k
+scripts/audio.sh flow-collide-shapes
+python -m aksharallm.pictures bounce-report flow-collide-shapes
+python -m aksharallm.pictures bounce-report flow-bounce-shapes3 --world collide   # writes -on-collide
+python -m aksharallm.pictures bounce-compare logs/pictures/bounce-flow-bounce-shapes3-step29999-g1-on-collide.json \
+    logs/pictures/bounce-flow-collide-shapes-step<N>-g1.json
+```
+
+A report in the collide world splits seen clips by whether two shapes meet in the judged frames
+(`colliding` / `apart`) rather than by whether they bounce, since nearly all do. Running started
+2026-12-01; the result goes here.
+
 ## Traps to keep
 
 1. **A score that borrows a name it does not earn.** There is no FID here: FID needs a
@@ -1546,7 +1604,7 @@ name.
 | 20 | [`pictures/measure.py`](../aksharallm/pictures/measure.py) → `shrink` · [`pictures/clip.py`](../aksharallm/pictures/clip.py) → `picture_vectors` | larger photos: a 128-px drawing shrunk by the same area filter the 64-px corpus was packed with, before the 64-px judge sees it |
 | 21 | [`pictures/adversarial.py`](../aksharallm/pictures/adversarial.py) → `PatchDiscriminator`, `d_loss`, `g_loss`, `adaptive_weight` · [`measure.py`](../aksharallm/pictures/measure.py) → `sharpness` · [`photos.py`](../aksharallm/pictures/photos.py) → `recon_report`, `through` | sharper photos: the discriminator beside the pixel loss, its late start and adaptive weight in `train_ae.py`, and the fine-detail measure that says whether it worked |
 | 22 | [`pictures/video.py`](../aksharallm/pictures/video.py) → `render_clip`, `motion_of`, `judge_clip`, `encode_video_latents` · [`flow.py`](../aksharallm/pictures/flow.py) → `FlowModel.forward` (5-D input, `frame_emb`) | G5: the clip corpus as descriptions and seeds, the judge on every frame plus the centre's motion, every frame to the latent, and the flow model over eight frames in one sequence |
-| 23 | [`pictures/bounce.py`](../aksharallm/pictures/bounce.py) → `trajectory`, `state_of`, `judge`, `baseline` · [`flow.py`](../aksharallm/pictures/flow.py) → `flow_loss`, `sample` (`context_frames`) | G5b: the physics and its one rule about the given frames, the judge against the simulator, the two baselines, and the given frames held clean, fixed and loss-free |
+| 23 | [`pictures/bounce.py`](../aksharallm/pictures/bounce.py) → `trajectory`, `state_of`, `judge`, `baseline` · [`flow.py`](../aksharallm/pictures/flow.py) → `flow_loss`, `sample` (`context_frames`) | G5b: the physics and its one rule about the given frames, the judge against the simulator, the two baselines, and the given frames held clean, fixed and loss-free. G5c: `_collide_path` (sub-steps, the approach test, the impulse), `CONTACT`, `CLEAN`, `held_out`'s colliding triangles, and the `walls only` guess |
 | 24 | [`portal/pictures.py`](../aksharallm/portal/pictures.py) · [`static/js/pictures.js`](../aksharallm/portal/static/js/pictures.js) | the Pictures tab: reports with the gallery inlined (paths re-checked to sit inside `logs/pictures/`), compare, inline Draw, jobs through `portal/jobs.py` |
 
 Tests: `tests/test_pictures.py`. They cover the reader on every count × colour × shape, the
@@ -1619,6 +1677,17 @@ between the given frames, a baseline a frame late, the given frames not held, a 
 embedding always built, the corpus keeping held-out clips, the compare not routed). One
 survivor was an equivalent check and was removed. [Lesson 38](lessons/38-physics.md) makes the
 judge look without measuring.
+
+G5c adds six to `tests/test_bounce.py` (24): a head-on collision swaps the velocities and a
+glancing one keeps momentum and energy (and passes straight through without `collide`); a pair
+already separating inside contact distance does not collide again; no two shapes ever get close
+enough to touch on screen; the collide test set is clean in its given frames, judged exactly, and
+walls only is exact where the shapes stay apart and wrong where they meet; the collide corpus
+holds no colliding triangle and still holds triangles; and the collide config changes only its
+data. Seven mutants went red (the impulse's sign, contact too close, two clean frames, colliding
+triangles not held out, walls only falling back to straight on, collisions ignored when a clip is
+rendered, and the approach test removed, which survived the first five tests and is what the
+separating-pair test was written for). [Lesson 39](lessons/39-collisions.md) removes it.
 
 G4b adds `tests/test_clip.py` (13): the reader on every scene and on a wrong size and place,
 a corpus that never draws its held-out combinations, scene captions round-tripping while shapes

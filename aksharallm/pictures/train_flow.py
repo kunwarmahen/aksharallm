@@ -311,8 +311,11 @@ def main(argv=None) -> int:
             return None
         if kind == "videos" and fc.context_frames:   # G5b: predict a small test set
             from .bounce import report as bounce_report
+            from .video import VideoManifest
+            first = VideoManifest.load(Path(cfg.data.corpus) / "manifest.json").facts[0]
             r, _, _ = bounce_report(model, tokenizer, n_seen=180, n_each=40,
-                                    guidance=cfg.train.sample_guidance, device=device)
+                                    guidance=cfg.train.sample_guidance, device=device,
+                                    world="collide" if first.get("motion") == "collide" else "bounce")
             held = [v["all"] for v in r["held_out"].values() if v]
             s = {"seen_all": r["seen"]["all"], "held_out_all": float(np.mean(held)),
                  "bouncing": r["seen_bouncing"]["all"], "within": r["seen"]["where"],

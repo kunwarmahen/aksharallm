@@ -223,6 +223,8 @@ class Pictures:
                             "guidance": d.get("guidance"), "seen_all": d["seen"]["all"],
                             "bouncing": (d.get("seen_bouncing") or {}).get("all"),
                             "straight_on": (d.get("seen_bouncing") or {}).get("straight on"),
+                            "world": d.get("world") or "bounce",
+                            "colliding": (d.get("seen_colliding") or {}).get("all"),
                             "held_out": held})
             except (OSError, ValueError, KeyError, TypeError):
                 continue
@@ -231,7 +233,10 @@ class Pictures:
     def bounce_corpus(self) -> dict:
         m = self.root / "data/vision/bounce48k/manifest.json"
         lat = self.root / "data/pictures/latents-ae-shapes-bounce48k/latents.npy"
-        return {"ready": m.is_file(), "latents": lat.is_file()}
+        cm = self.root / "data/vision/collide48k/manifest.json"           # G5c
+        clat = self.root / "data/pictures/latents-ae-shapes-collide48k/latents.npy"
+        return {"ready": m.is_file(), "latents": lat.is_file(),
+                "collide": {"ready": cm.is_file(), "latents": clat.is_file()}}
 
     def video_corpus(self) -> dict:
         m = self.root / "data/vision/videos48k/manifest.json"
@@ -570,6 +575,11 @@ class Pictures:
             if not 0 <= guidance <= 10:
                 raise JobError("guidance 0–10")
             argv = ["bounce-report", rel, "--guidance", f"{guidance:g}", "--device", "cpu"]
+            world = spec.get("world") or None
+            if world not in (None, "bounce", "collide"):
+                raise JobError("world: bounce or collide")
+            if world:
+                argv += ["--world", world]
             frm = spec.get("judge_from")
             if frm not in (None, "", 0):
                 if not 2 <= int(frm) <= 8:
@@ -577,12 +587,18 @@ class Pictures:
                 argv += ["--judge-from", str(int(frm))]
             return self.jobs.start(argv, f"G5b report on {rel}: 1,140 test clips predicted from "
                                          f"their given frames, guidance {guidance:g}"
-                                         + (f", judged from frame {int(frm)}" if frm else ""))
+                                         + (f", judged from frame {int(frm)}" if frm else "")
+                                         + (f", {world} world" if world else ""))
+        if kind in ("bounces", "bounce-read") and spec.get("world") not in (None, "", "bounce", "collide"):
+            raise JobError("world: bounce or collide")
+        world = spec.get("world") or "bounce"
         if kind == "bounces":
-            return self.jobs.start(["bounces"], "write the bouncing-shapes corpus (~5 min)")
+            return self.jobs.start(["bounces", "--world", world],
+                                   f"write the {'colliding' if world == 'collide' else 'bouncing'}"
+                                   "-shapes corpus" + (" (~10 min)" if world == "collide" else " (~5 min)"))
         if kind == "bounce-read":
             through = str(spec.get("through") or "")
-            argv = ["bounce-read"]
+            argv = ["bounce-read", "--world", world]
             if through:
                 if through not in {c["rel"] for c in self.coders()}:
                     raise JobError(f"not a picture coder: {through!r}")

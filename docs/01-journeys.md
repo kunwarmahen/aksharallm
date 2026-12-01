@@ -883,7 +883,7 @@ speed is read ~0.45 px/frame wrong, so only 20% of clips stay within 2 px in all
 within 4 px). **Three given frames** (`scripts/audio.sh flow-bounce-shapes3`, paired against the
 two-frame model judged on the same frames with `bounce-report --judge-from 4`) fix it: 20% → **74%**
 of seen clips within 2 px (498–10), circles off the top 18% → 83%, 99% within 3 px; the speed
-error per frame halves. **Four given frames** (`scripts/audio.sh flow-bounce-shapes4`, all three judged from frame 5): 74% → **97%** of seen clips within 2 px (220–11), circles off the top 99%; at a matched horizon 88% → 97%, but the error per frame did not halve again (~0.20 → ~0.17 px), so more given frames have stopped paying.
+error per frame halves. **Four given frames** (`scripts/audio.sh flow-bounce-shapes4`, all three judged from frame 5): 74% → **97%** of seen clips within 2 px (220–11), circles off the top 99%; at a matched horizon 88% → 97%, but the error per frame did not halve again (~0.20 → ~0.17 px), so more given frames have stopped paying. **Collisions (G5c)**: the shapes also bounce off each other, elastically (`python -m aksharallm.pictures bounces --world collide`, then `scripts/audio.sh flow-collide-shapes`); judged beside a `walls only` baseline that is right unless two shapes meet, and paired with the three-frame bounce model, which never saw a collision, on the same clips (`bounce-report flow-bounce-shapes3 --world collide`).
 
 **How you know G2 worked:** first run, 56 minutes on the card: 99% of seen captions and 100% of
 the never-seen purple triangles drawn right, against 89% / 70% for the best G1, no copies.

@@ -243,7 +243,7 @@ class VideoManifest:
         Path(path).write_text(json.dumps(self.__dict__))
 
     def clip(self, i: int) -> np.ndarray:
-        if self.facts[i].get("motion") == "bounce":       # G5b: bounce.py's physics
+        if self.facts[i].get("motion") in ("bounce", "collide"):   # G5b/G5c: bounce.py's physics
             from .bounce import render_bounce
             return render_bounce(self.facts[i], self.seeds[i], self.size)
         return render_clip(self.facts[i], self.seeds[i], self.size)
@@ -363,7 +363,7 @@ def phrased(facts: list[dict], rng=None, offset: int = 0) -> list[str]:
     from . import bounce
     out = []
     for i, f in enumerate(facts):
-        said = bounce.TRAIN if f.get("motion") == "bounce" else TRAIN
+        said = bounce.TRAIN if f.get("motion") in ("bounce", "collide") else TRAIN
         names = list(said)
         name = names[int(rng.integers(len(names)))] if rng is not None else names[(offset + i) % len(names)]
         out.append(said[name](f))

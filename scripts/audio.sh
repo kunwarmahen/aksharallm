@@ -205,13 +205,16 @@ CORPUS=$(echo "$CORPORA" | head -1)
 # combination is scored on every sample, so both are made here if missing (seconds).
 picture_corpus() {
     local c=$1
-    if [ "$c" = "data/vision/bounce48k" ] || grep -qs '"motion": "bounce"' "$c/manifest.json"; then
-        # G5b: bouncing shapes, judged against the simulator on a fixed test set
+    if [ "$c" = "data/vision/bounce48k" ] || [ "$c" = "data/vision/collide48k" ] \
+            || grep -qsE '"motion": "(bounce|collide)"' "$c/manifest.json"; then
+        # G5b/G5c: bouncing (and colliding) shapes, judged against the simulator on a fixed test set
+        local world=bounce
+        { [ "$c" = "data/vision/collide48k" ] || grep -qs '"motion": "collide"' "$c/manifest.json"; } && world=collide
         if [ ! -s "$c/manifest.json" ]; then
-            echo "    $c is missing. Writing 48,000 bouncing-clip descriptions (~5 min)..."
-            $PY -m aksharallm.pictures bounces --out "$c" || exit 1
+            echo "    $c is missing. Writing 48,000 $world-clip descriptions..."
+            $PY -m aksharallm.pictures bounces --world $world --out "$c" || exit 1
         fi
-        local got; got=$($PY -m aksharallm.pictures bounce-read) || exit 1
+        local got; got=$($PY -m aksharallm.pictures bounce-read --world $world) || exit 1
         echo "$got" | sed 's/^/    /' | grep -E "test clips|seen"
         echo "$got" | grep -qE "^  seen +[0-9]+ +100.0%" \
             || { echo "    the judge is not exact on the true clips -- every score would be wrong" >&2; exit 1; }
@@ -453,7 +456,7 @@ elif [ "$KIND" = picture ]; then
     echo "    measure: $PY -m aksharallm.pictures report $(basename "$RUN_DIR")"
 elif [ "$KIND" = clip ]; then
     echo "    measure: $PY -m aksharallm.pictures clip-report $(basename "$RUN_DIR")"
-elif [ "$KIND" = flow ] && grep -qs '"motion": "bounce"' "$CORPUS/manifest.json"; then
+elif [ "$KIND" = flow ] && grep -qsE '"motion": "(bounce|collide)"' "$CORPUS/manifest.json"; then
     echo "    measure: $PY -m aksharallm.pictures bounce-report $(basename "$RUN_DIR")"
 elif [ "$KIND" = flow ] && grep -qs '"kind": "videos"' "$CORPUS/manifest.json"; then
     echo "    measure: $PY -m aksharallm.pictures video-report $(basename "$RUN_DIR") --guidance 1"

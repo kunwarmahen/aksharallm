@@ -31,6 +31,18 @@ first two frames show and never bounces, which is right on every clip with no bo
 predicted frames and wrong where the physics matters. `frozen`: the second frame repeated. A
 model that has learned the bounce beats `straight on` on exactly the clips that bounce.
 
+**G5c, collisions** (`world="collide"`, facts with motion `collide`): the same box, and now the
+shapes hit each other too, elastically, like equal billiard balls: at contact the two swap the
+part of their velocity along the line between their centres (`trajectory(..., collide=True)`,
+sub-stepped `SUBSTEPS` times a frame so the moment of contact is found inside a frame). Contact
+is at `CONTACT` pixels between centres, a little more than the shapes' size, so two shapes never
+touch on screen and the reader always counts them apart. Clips hold two or three shapes; the
+first three frames are clean (no wall, no collision), so a model given three frames reads every
+velocity exactly. Held out: purple triangles, and **triangles that collide** (physics does not
+depend on the shape, so a model that learned the rule rather than a picture of it carries it
+over). A third baseline, `walls only`, is the bounce world's physics run from the given frames:
+exactly right unless two shapes meet, so beating it is what learning collisions means.
+
 ```mermaid
 flowchart LR
     S["start + velocities<br/>(seeded)"] --> P["trajectory:<br/>straight lines,<br/>reflected at walls"]
@@ -68,11 +80,25 @@ SPEED = (2.5, 5.5)
 TOL = 2.0
 TOLS = (1.0, 2.0, 3.0, 4.0)             # the report also gives the verdict at these
 WALLS = ("top", "bottom", "left", "right")
+#: The two worlds: walls only (G5b), walls and each other (G5c). A fact's `motion` names its world.
+WORLDS = ("bounce", "collide")
+#: G5c: centre-to-centre distance at which two shapes collide. A square's corner reaches
+#: RADIUS * sqrt(2) from its centre, so two squares meeting corner to corner need more than
+#: 2 * 1.42 * RADIUS (16.3 px); this leaves a visible gap whatever the shapes and the angle.
+CONTACT = 2 * RADIUS + 2 * MARGIN + 3
+#: Collision detection steps per frame (a shape moves at most ~0.4 px a sub-step).
+SUBSTEPS = 20
+#: G5c: frames with no event at all (wall or collision), so three given frames read velocities.
+CLEAN = {"bounce": CONTEXT, "collide": 3}
 
 
 def _lo_hi(size: int = IMAGE_SIZE) -> tuple[float, float]:
     """The box a centre stays in: a shape's edge touches the wall MARGIN pixels in."""
     return RADIUS + MARGIN, size - 1 - RADIUS - MARGIN
+
+
+def world_of(fact: dict) -> str:
+    return "collide" if fact.get("motion") == "collide" else "bounce"
 
 
 def start_state(count: int, seed: int, size: int = IMAGE_SIZE) -> tuple[np.ndarray, np.ndarray]:
@@ -85,10 +111,13 @@ def start_state(count: int, seed: int, size: int = IMAGE_SIZE) -> tuple[np.ndarr
 
 
 def trajectory(p0: np.ndarray, v0: np.ndarray, size: int = IMAGE_SIZE,
-               frames: int = FRAMES) -> tuple[np.ndarray, list[tuple[int, int, str]]]:
+               frames: int = FRAMES, collide: bool = False) -> tuple[np.ndarray, list[tuple[int, int, str]]]:
     """`(frames, count, 2)` centres, and every bounce as `(frame, shape, wall)`: the frame is
     the first one drawn after the reflection. Straight lines, constant speed, mirror at walls.
-    Rows grow downwards, so the top wall is the low row bound."""
+    Rows grow downwards, so the top wall is the low row bound. With `collide`, shapes also
+    bounce off each other (`_collide_path`), recorded as `(frame, shape, "shape")` for both."""
+    if collide:
+        return _collide_path(p0, v0, size, frames)
     lo, hi = _lo_hi(size)
     p, v = p0.astype(float).copy(), v0.astype(float).copy()
     out, events = [p.copy()], []
@@ -106,13 +135,61 @@ def trajectory(p0: np.ndarray, v0: np.ndarray, size: int = IMAGE_SIZE,
     return np.stack(out), events
 
 
+def _collide_path(p0, v0, size, frames):
+    """Walls and elastic collisions between equal shapes, `SUBSTEPS` small steps a frame. Two
+    shapes closer than CONTACT and still approaching exchange the components of their velocity
+    along the line between their centres (equal masses: momentum and energy both kept). The
+    approach test is what stops a pair that is already separating from colliding again."""
+    lo, hi = _lo_hi(size)
+    p, v = p0.astype(float).copy(), v0.astype(float).copy()
+    out, events = [p.copy()], []
+    n = len(p)
+    for t in range(1, frames):
+        for _ in range(SUBSTEPS):
+            p = p + v / SUBSTEPS
+            for i in range(n):
+                for ax, (lw, hw) in enumerate((("top", "bottom"), ("left", "right"))):
+                    if p[i, ax] < lo:
+                        p[i, ax], v[i, ax] = 2 * lo - p[i, ax], -v[i, ax]
+                        events.append((t, i, lw))
+                    elif p[i, ax] > hi:
+                        p[i, ax], v[i, ax] = 2 * hi - p[i, ax], -v[i, ax]
+                        events.append((t, i, hw))
+            for i in range(n):
+                for j in range(i + 1, n):
+                    d = p[i] - p[j]
+                    dist = float(np.hypot(*d))
+                    if dist < CONTACT and float((v[i] - v[j]) @ d) < 0:
+                        u = d / dist
+                        k = float((v[i] - v[j]) @ u)
+                        v[i], v[j] = v[i] - k * u, v[j] + k * u
+                        events += [(t, i, "shape"), (t, j, "shape")]
+        out.append(p.copy())
+    return np.stack(out), events
+
+
+def path_of(fact: dict, seed: int, size: int = IMAGE_SIZE):
+    """`(path, events)` of a stored clip, in its own world."""
+    return trajectory(*start_state(fact["count"], seed, size), size,
+                      collide=world_of(fact) == "collide")
+
+
+def collides(events, start: int = 0) -> bool:
+    """Do two shapes meet in frames `start` onward?"""
+    return any(w == "shape" and t >= start for t, _, w in events)
+
+
 def _apart(path: np.ndarray) -> bool:
     """No two shapes closer than two radii plus margins in any frame (so blobs never touch)."""
+    return _apart_by(path, 2 * RADIUS + 2 * MARGIN + 2)
+
+
+def _apart_by(path: np.ndarray, gap: float) -> bool:
     n = path.shape[1]
     if n < 2:
         return True
     d = np.sqrt(((path[:, :, None] - path[:, None]) ** 2).sum(-1)) + np.eye(n)[None] * 1e9
-    return float(d.min()) >= 2 * RADIUS + 2 * MARGIN + 2
+    return float(d.min()) >= gap
 
 
 def state_of(fact: dict, seed: int, size: int = IMAGE_SIZE):
@@ -120,9 +197,16 @@ def state_of(fact: dict, seed: int, size: int = IMAGE_SIZE):
     do not bounce between the two given frames (so those frames show every velocity exactly:
     a reflection between them would make the displacement lie about it). Returns `(path,
     events, seed_used)`; the corpus stores `seed_used`, so this is exact."""
+    world = world_of(fact)
     for s in range(seed, seed + 10_000):
-        path, events = trajectory(*start_state(fact["count"], s, size), size)
-        if _apart(path) and not any(t < CONTEXT for t, _, _ in events):
+        if world == "collide":
+            p0 = start_state(fact["count"], s, size)[0]
+            if not _apart_by(p0[None], CONTACT + 1):      # start well apart, then anything goes
+                continue
+        path, events = path_of(fact, s, size)
+        if world == "bounce" and not _apart(path):
+            continue
+        if not any(t < CLEAN[world] for t, _, _ in events):
             return path, events, s
     raise RuntimeError(f"could not place {fact} (seed {seed})")
 
@@ -130,7 +214,7 @@ def state_of(fact: dict, seed: int, size: int = IMAGE_SIZE):
 def render_bounce(fact: dict, seed: int, size: int = IMAGE_SIZE) -> np.ndarray:
     """`(FRAMES, size, size, 3)` uint8: the shapes along their trajectory. `seed` must be one
     `state_of` accepted (the corpus stores those)."""
-    path, _ = trajectory(*start_state(fact["count"], seed, size), size)
+    path, _ = path_of(fact, seed, size)
     out = np.full((FRAMES, size, size, 3), BACKGROUND, dtype=np.uint8)
     for t in range(FRAMES):
         for cy, cx in path[t]:
@@ -148,15 +232,27 @@ def all_facts() -> list[dict]:
 
 def held_out(fact: dict, events=None) -> str | None:
     """"purple triangles", "circles off the top" (a circle that meets the top wall anywhere in
-    the clip) or None."""
+    the clip), in the collide world "triangles colliding" (triangles that meet each other), or
+    None."""
     if (fact["colour"], fact["shape"]) == ("purple", "triangle"):
         return "purple triangles"
+    if world_of(fact) == "collide":
+        if fact["shape"] == "triangle" and events and collides(events):
+            return "triangles colliding"
+        return None
     if fact["shape"] == "circle" and events and any(w == "top" for _, _, w in events):
         return "circles off the top"
     return None
 
 
 GROUPS = ("purple triangles", "circles off the top")
+GROUPS_OF = {"bounce": GROUPS, "collide": ("purple triangles", "triangles colliding")}
+#: Shapes in a clip: collisions need two.
+COUNTS = {"bounce": (1, MAX_COUNT), "collide": (2, MAX_COUNT)}
+
+
+def groups_in(items: list[dict]) -> tuple[str, ...]:
+    return GROUPS_OF[world_of(items[0]["fact"])] if items else GROUPS
 
 
 def _things(f: dict) -> str:
@@ -181,14 +277,15 @@ def bounces_in_prediction(events, start: int = CONTEXT) -> bool:
 
 
 def bounce_corpus(out_dir: str | Path, *, n_clips: int = 48000, seed: int = 0,
-                  progress=print) -> VideoManifest:
+                  progress=print, world: str = "bounce") -> VideoManifest:
     """`n_clips` bouncing clips (description + seed), skipping both held-out things."""
     rng = np.random.default_rng(seed)
     facts, seeds, i = [], [], 0
+    lo_n, hi_n = COUNTS[world]
     while len(facts) < n_clips:
         i += 1
-        f = {"count": int(rng.integers(1, MAX_COUNT + 1)), "colour": str(rng.choice(list(COLOURS))),
-             "shape": str(rng.choice(SHAPES)), "motion": "bounce"}
+        f = {"count": int(rng.integers(lo_n, hi_n + 1)), "colour": str(rng.choice(list(COLOURS))),
+             "shape": str(rng.choice(SHAPES)), "motion": world}
         _, events, s = state_of(f, seed * 1_000_003 + i * 100)
         if held_out(f, events):
             continue
@@ -201,18 +298,22 @@ def bounce_corpus(out_dir: str | Path, *, n_clips: int = 48000, seed: int = 0,
     out.mkdir(parents=True, exist_ok=True)
     man.save(out / "manifest.json")
     if progress:
-        progress(f"{n_clips:,} bouncing clips of {FRAMES} frames, holding out "
-                 f"{' and '.join(GROUPS)} -> {out}/manifest.json (pixels rendered on demand)")
+        progress(f"{n_clips:,} {'colliding' if world == 'collide' else 'bouncing'} clips of "
+                 f"{FRAMES} frames, holding out {' and '.join(GROUPS_OF[world])} -> "
+                 f"{out}/manifest.json (pixels rendered on demand)")
     return man
 
 
-def test_set(n_seen: int = 900, n_each: int = 120, seed: int = 7) -> list[dict]:
+def test_set(n_seen: int = 900, n_each: int = 120, seed: int = 7,
+             world: str = "bounce") -> list[dict]:
     """The clips every report draws: `n_seen` that training could have shown, and `n_each` of
     each held-out group. A circle's top bounce always falls in a PREDICTED frame, because
     `state_of` allows no bounce between the two given ones. Seeds are far from
     the corpus's, and the list is the same every time."""
     rng = np.random.default_rng(seed)
-    want = {"seen": n_seen, **{g: n_each for g in GROUPS}}
+    groups = GROUPS_OF[world]
+    lo_n, hi_n = COUNTS[world]
+    want = {"seen": n_seen, **{g: n_each for g in groups}}
     got = {g: [] for g in want}
     i = 0
     while any(len(got[g]) < want[g] for g in want):
@@ -222,12 +323,14 @@ def test_set(n_seen: int = 900, n_each: int = 120, seed: int = 7) -> list[dict]:
                                f"{ {g: len(v) for g, v in got.items()} }); the physics or the "
                                "held-out rule cannot produce one of the groups")
         g_try = list(want)[i % 3]
-        f = {"count": int(rng.integers(1, MAX_COUNT + 1)), "colour": str(rng.choice(list(COLOURS))),
-             "shape": str(rng.choice(SHAPES)), "motion": "bounce"}
+        f = {"count": int(rng.integers(lo_n, hi_n + 1)), "colour": str(rng.choice(list(COLOURS))),
+             "shape": str(rng.choice(SHAPES)), "motion": world}
         if g_try == "purple triangles":
             f["colour"], f["shape"] = "purple", "triangle"
         elif g_try == "circles off the top":
             f["shape"] = "circle"
+        elif g_try == "triangles colliding":
+            f["shape"] = "triangle"
         _, events, s = state_of(f, 900_000_007 + i * 100)
         g = held_out(f, events) or "seen"     # (state_of allows no bounce before frame 3)
         if g == g_try and len(got[g]) < want[g]:
@@ -277,6 +380,8 @@ def guess(path: np.ndarray, kind: str, given: int, t: int) -> np.ndarray:
     last = path[given - 1]
     if kind == "frozen":
         return last
+    if kind == "walls only":   # G5c: the bounce world's physics from the last two given frames
+        return trajectory(last, last - path[given - 2], frames=t - given + 2)[0][-1]
     return last + (last - path[given - 2]) * (t - given + 1)
 
 
@@ -287,7 +392,7 @@ def baseline(fact: dict, seed: int, kind: str, given: int = CONTEXT,
     # with `given` frames shown, straight on keeps the velocity of the last two of them and
     # frozen repeats the last one; judged on frames `start` onward
     start = given if start is None else start
-    path, _ = trajectory(*start_state(fact["count"], seed))
+    path, _ = path_of(fact, seed)
     for t in range(start, FRAMES):
         if max(np.linalg.norm(guess(path, kind, given, t) - path[t], axis=1)) > TOL:
             return False
@@ -298,8 +403,12 @@ def bounces_from(item: dict, start: int) -> bool:
     """Whether this clip bounces in the frames judged from `start` on. Recomputed from the
     simulator, never read from the item: an item's stored `bounces` is for the corpus's own
     two given frames, and a clip judged from frame 4 can bounce only between frames 2 and 3."""
-    return bounces_in_prediction(trajectory(*start_state(item["fact"]["count"], item["seed"]))[1],
-                                 start)
+    return bounces_in_prediction(path_of(item["fact"], item["seed"])[1], start)
+
+
+def collides_from(item: dict, start: int) -> bool:
+    """G5c: whether two shapes meet in the frames judged from `start` on (from the simulator)."""
+    return collides(path_of(item["fact"], item["seed"])[1], start)
 
 
 def score(items: list[dict], drawn: np.ndarray, true: np.ndarray, given: int = CONTEXT,
@@ -312,11 +421,14 @@ def score(items: list[dict], drawn: np.ndarray, true: np.ndarray, given: int = C
     if start < given:
         raise ValueError(f"cannot judge frame {start + 1}: the model was given it")
     rows = [judge(d, t, it["fact"], start) for d, t, it in zip(drawn, true, items)]
-    base = {k: [baseline(it["fact"], it["seed"], k, given, start) for it in items]
-            for k in ("straight on", "frozen")}
+    world = world_of(items[0]["fact"]) if items else "bounce"
+    kinds = ("straight on", "frozen") + (("walls only",) if world == "collide" else ())
+    base = {k: [baseline(it["fact"], it["seed"], k, given, start) for it in items] for k in kinds}
     bounced = [bounces_from(it, start) for it in items]
+    met = [collides_from(it, start) for it in items]
 
-    judged = [it | {"bounces": b} for it, b in zip(items, bounced)]     # bounce in judged frames
+    judged = [it | {"bounces": b, "meets": m}                # events in the judged frames
+              for it, b, m in zip(items, bounced, met)]
 
     def share(sel):
         idx = [i for i, it in enumerate(judged) if sel(it)]
@@ -341,10 +453,14 @@ def score(items: list[dict], drawn: np.ndarray, true: np.ndarray, given: int = C
     out = {"seen": share(lambda it: it["group"] == "seen"),
            "seen_bouncing": share(lambda it: it["group"] == "seen" and it["bounces"]),
            "seen_straight": share(lambda it: it["group"] == "seen" and not it["bounces"]),
-           "held_out": {g: share(lambda it, g=g: it["group"] == g) for g in GROUPS},
+           "held_out": {g: share(lambda it, g=g: it["group"] == g) for g in groups_in(items)},
            "correct": "".join("1" if r["all"] else "0" for r in rows),
            # each clip's worst distance from the physics (None: a shape missing or extra)
-           "worst": [None if r["error"] is None else round(r["error"], 2) for r in rows]}
+           "worst": [None if r["error"] is None else round(r["error"], 2) for r in rows],
+           "world": world}
+    if world == "collide":
+        out["seen_colliding"] = share(lambda it: it["group"] == "seen" and it["meets"])
+        out["seen_apart"] = share(lambda it: it["group"] == "seen" and not it["meets"])
     return out
 
 
@@ -380,12 +496,13 @@ def draw_from(model, tokenizer, items: list[dict], *, guidance: float = 1.0, see
 
 def report(model, tokenizer, *, n_seen: int = 900, n_each: int = 120, guidance: float = 1.0,
            steps: int | None = None, seed: int = 0, device: str = "cpu",
-           batch: int = 32, judge_from: int | None = None) -> tuple[dict, np.ndarray, np.ndarray]:
+           batch: int = 32, judge_from: int | None = None,
+           world: str = "bounce") -> tuple[dict, np.ndarray, np.ndarray]:
     """Draw the test set once and judge it from frame index `judge_from` (default: the first
     frame the model draws). Returns (report, true clips, drawn clips)."""
     given = model.fc.context_frames
     start = given if judge_from is None else judge_from
-    items = test_set(n_seen, n_each)
+    items = test_set(n_seen, n_each, world=world)
     t0 = time.time()
     true, drawn = draw_from(model, tokenizer, items, guidance=guidance, seed=seed, steps=steps,
                             device=device, batch=batch)
@@ -403,8 +520,11 @@ def gallery(true: np.ndarray, drawn: np.ndarray, rep: dict, stem: Path) -> list[
     items = rep["items"]
     stem.parent.mkdir(parents=True, exist_ok=True)
     pick = []
-    for g in ("seen", *GROUPS):
-        pick += [i for i, it in enumerate(items) if it["group"] == g and it["bounces"]][:4]
+    world = world_of(items[0]["fact"])
+    for g in ("seen", *groups_in(items)):     # clips where the physics matters
+        pick += [i for i, it in enumerate(items) if it["group"] == g and
+                 (collides_from(it, rep.get("judged_from", CONTEXT)) if world == "collide"
+                  else it["bounces"])][:4]
     pairs = np.stack([x for i in pick for x in (true[i], drawn[i])])
     write_png(f"{stem}-pairs.png", strip(pairs, scale=2))
     write_gif(f"{stem}-drawn.gif", drawn[pick], cols=4)
@@ -422,9 +542,12 @@ def compare(a: dict, b: dict) -> dict:
                          f"re-run one with --judge-from {max(fa, fb) + 1}")
     out = {}
     bounced = [bounces_from(it, fa) for it in a["items"]]
+    met = [collides_from(it, fa) for it in a["items"]]
     groups = {"seen": lambda it: it["group"] == "seen",
-              "seen, bouncing": lambda it: it["group"] == "seen" and bounced[it["_i"]],
-              **{g: (lambda it, g=g: it["group"] == g) for g in GROUPS}}
+              "seen, bouncing": lambda it: it["group"] == "seen" and bounced[it["_i"]]}
+    if world_of(a["items"][0]["fact"]) == "collide":
+        groups["seen, colliding"] = lambda it: it["group"] == "seen" and met[it["_i"]]
+    groups |= {g: (lambda it, g=g: it["group"] == g) for g in groups_in(a["items"])}
     for name, sel in groups.items():
         idx = [i for i, it in enumerate(a["items"]) if sel(it | {"_i": i})]
         ca, cb = [a["correct"][i] for i in idx], [b["correct"][i] for i in idx]

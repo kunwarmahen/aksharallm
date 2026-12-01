@@ -290,7 +290,7 @@
     </div>
 
     <div class="panel">
-      <h3>Bouncing shapes (G5b): physics from two frames</h3>
+      <h3>Bouncing shapes (G5b) and collisions (G5c): physics from the first frames</h3>
       <p class="panel-note">
         A bounce is not in a caption: where a shape is in frame five depends on where it started,
         how fast it was going and which walls it met. So this model is <strong>given the first two
@@ -302,6 +302,15 @@
         repeats frame two. Held out of training: purple triangles, and <strong>circles bouncing off
         the top wall</strong>.
       </p>
+      <p class="panel-note">
+        <strong>Collisions (G5c)</strong>: the same box, and now the shapes also bounce off each
+        other like billiard balls. Two or three shapes, the first three frames given. Held out:
+        purple triangles, and <strong>triangles that collide</strong>. A third baseline,
+        <strong>walls only</strong>, is the bounce world's physics: right unless two shapes meet,
+        so beating it on the colliding clips is what learning collisions means. Pick
+        <em>collide</em> below to judge any model on colliding clips, including one that only ever
+        saw walls.
+      </p>
       <div class="row">
         <label class="field">Report <select id="pc-bounce-report"></select></label>
       </div>
@@ -311,6 +320,7 @@
       <div class="row">
         <label class="field">Model <select id="pc-bounce-gen"></select></label>
         <label class="field">Guidance <input id="pc-bounce-g" type="number" min="0" max="10" step="0.5" value="1"></label>
+        <label class="field" title="the test clips' world; blank: the one the model trained in">World <select id="pc-bounce-world"><option value="">as trained</option><option value="bounce">bounce</option><option value="collide">collide</option></select></label>
         <label class="field" title="blank: from the first frame the model draws. 4 pairs a two-frame model with a three-frame one">Judge from frame <input id="pc-bounce-from" type="number" min="2" max="8" step="1" placeholder="auto"></label>
         <button id="pc-bounce-run" type="button">Make a bounce report</button>
         <button id="pc-bounces" class="ghost" type="button">Write the corpus</button>
@@ -324,7 +334,8 @@
       <div class="scroll-x"><table id="pc-bcmp" class="grid"></table></div>
       <pre id="pc-bcmp-cmd" class="au-cmd" hidden></pre>
       <p class="panel-note">
-        Train with the dashboard's <strong>Start</strong>: <code>flow-bounce-shapes</code>. From
+        Train with the dashboard's <strong>Start</strong>: <code>flow-bounce-shapes</code>
+        (<code>flow-collide-shapes</code> for collisions). From
         this page a report runs on the CPU (1,140 test clips; slow, tens of minutes).
         <span id="pc-bounce-data"></span>
       </p>
