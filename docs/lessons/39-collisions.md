@@ -60,3 +60,8 @@ python -m aksharallm.pictures bounce-report flow-collide-shapes    # the model, 
 ```
 
 Or open the **Pictures** tab: "Bouncing shapes (G5b) and collisions (G5c)", world *collide*.
+
+What the measurements later showed (docs/26 § G5c): a model trained on this simulator turns the
+shapes the right way after a collision in 94–98% of frames, and after a collision at an angle it
+never saw in 91%, but reads the outgoing speed 1–2 px a frame wrong, so the approach test you just
+broke is part of a world the model has learned the shape of, not yet the numbers.
