@@ -1728,6 +1728,26 @@ What is left is the same everywhere: shapes turn the right way, and the outgoing
 about 1–2 px a frame wrong. The next lever is precision, not data: a finer latent, a bigger model
 (which fixed counting in G5), or more frames after contact.
 
+### A bigger model (queued 2026-12-02)
+
+Not a finer latent: the shapes autoencoder already carries these clips exactly (ceiling 100%,
+0.31 px at worst), and G3's finer VQ latent was the harder one to learn. So the next arm is size.
+`flow-collide-shapes-big` widens the transformer 512 → 768 (12 heads, head size 64 kept) and
+changes nothing else (a test pins it): 86M parameters against 39M, about 2.2× the compute per
+step. That makes `flow-collide-shapes-long` (60k steps of the 39M model) a matched-compute
+control for free, the question G5 answered for counting with size, not steps:
+
+```bash
+scripts/audio.sh flow-collide-shapes-big
+python -m aksharallm.pictures bounce-report flow-collide-shapes-big
+python -m aksharallm.pictures bounce-compare logs/pictures/bounce-flow-collide-shapes-long-step57000-g1.json \
+    logs/pictures/bounce-flow-collide-shapes-big-step<N>-g1.json
+```
+
+Memory is estimated at ~19–20 GB of 24 (activations scale with width and head count, both 1.5×),
+so it trains only with the card to itself. Queued for the night windows from 2026-12-03 (~6 h,
+two nights); its result goes here.
+
 ## Traps to keep
 
 1. **A score that borrows a name it does not earn.** There is no FID here: FID needs a

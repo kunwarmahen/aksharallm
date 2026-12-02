@@ -431,3 +431,6 @@ def test_the_collide_follow_ups_change_one_thing_each():
     b, c = flat("flow-collide-shapes-long"), flat("flow-collide-angle-shapes")
     assert {k for k in a if a[k] != b[k]} == {"train.max_steps"} and b["train.max_steps"] == 60000
     assert {k for k in a if a[k] != c[k]} == {"data.corpus", "data.latents"}
+    d = flat("flow-collide-shapes-big")
+    assert {k for k in a if a[k] != d[k]} == {"flow.d_model", "flow.n_heads"}
+    assert d["flow.d_model"] // d["flow.n_heads"] == a["flow.d_model"] // a["flow.n_heads"]   # head size kept
