@@ -20,7 +20,7 @@ circles" and writes those integers. The rest of the chapter goes the way real im
 | G4c, larger | the same recipe at 128×128, same compression and token count | autoencoder top 5 31% (was 26%); drawings sharper but top 5 at g1 18% vs 22% (p 0.025) | [Larger photos](#larger-photos-built-2026-11-24) |
 | G5 | eight frames at once: shapes that move as the caption says | every frame right and moved the right way: 86% seen, 87% on circles moving up (never trained), motion 98–100%; a 39M model 95% / 97.5% | [G5](#g5-moving-pictures-2026-11-25) |
 | G5b | bouncing shapes: the next frames predicted from the first, against the simulator | two given frames: bounces learned but speed misread, 20% of seen clips within 2 px in every frame; three given 74%; **four given 97%** | [G5b](#g5b-bouncing-shapes-2026-11-27) |
-| G5c | collisions: the shapes also bounce off each other, elastically | learned which way shapes turn (94% of after-collision frames, vs 3% for the bounce-only model) but not exactly: 3.3% of colliding clips within 2 px (walls-only 4.0%); colliding triangles, never trained, 44% | [G5c](#g5c-collisions-2026-12-01) |
+| G5c | collisions: the shapes also bounce off each other, elastically | learned which way shapes turn (94% of after-collision frames, vs 3% for the bounce-only model) but not exactly: 3.3% of colliding clips within 2 px (walls-only 4.0%), **6.9% at twice the steps**; colliding triangles, never trained, follow in 44–50% | [G5c](#g5c-collisions-2026-12-01) |
 
 Lessons 29–39 break one piece each: the judge, guidance, the velocity, the latent's scale, a
 held-out phrasing, the contrastive targets, the side the padding goes on, the sign of the
@@ -1655,7 +1655,37 @@ scripts/audio.sh flow-collide-angle-shapes
 python -m aksharallm.pictures bounce-report flow-collide-angle-shapes
 ```
 
-Both are queued for 2026-12-01; their results go here.
+**Measured: twice the steps (2026-12-01, by day).** `flow-collide-shapes-long`, 60k steps in
+5 h 41 min, val 0.111 and flat over its last 5k steps (best at step 57,000, the checkpoint
+scored). Paired clip by clip with the 30k model on the same 1,140 clips:
+
+| clips | 30k steps | 60k steps | 60k only / 30k only | p |
+|---|---|---|---|---|
+| seen (900) | 30.3% | **38.3%** | 89 / 17 | 6e-13 |
+| · colliding (547) | 3.3% | **6.9%** | 24 / 4 | 0.0002 |
+| · apart (353) | 72.2% | **87.0%** | | |
+| held out: purple triangles | 28.3% | 30.8% | 7 / 4 | 0.55 |
+| held out: triangles colliding | 1.7% | 1.7% | 0 / 0 | – |
+
+| | 30k steps | 60k steps |
+|---|---|---|
+| follows the collision, seen | 94.4% | **97.8%** |
+| follows the collision, triangles colliding | 43.8% | 50.2% |
+| median px from the physics, colliding clips, frames 4 → 8 | 0.7 1.1 2.5 4.9 7.9 | 0.7 1.0 1.8 3.5 **5.6** |
+| colliding clips within 1 / 2 / 3 / 4 px | 0.5 / 3.3 / 10.1 / 17.2% | 0.7 / 6.9 / 18.6 / 31.6% |
+
+Training was part of the gap: twice the steps doubled the colliding clips within 2 px (now above
+the walls-only physics' 4.0%), cut the error after a collision by about 30% and lifted the apart
+clips past the bounce-only model (87% against 81%). It did not close the gap: 93% of colliding
+clips still leave 2 px somewhere, the error still grows ~1.2 px a frame after a collision against
+~0.2 after a wall, and val had flattened, so more steps of the same model would buy little more.
+And it did **nothing for the triangles**: colliding triangles 1.7% → 1.7%, following the collision
+in half their frames. More training sharpened what the model had seen; it did not carry it to a
+shape never seen colliding. The angle run asks whether that is the shape or the rule.
+
+![true clips above, drawn below: colliding clips, 60k steps](img/flow-collide-shapes-long.png)
+
+The held-out angle is queued behind it; its result goes here.
 
 ## Traps to keep
 
