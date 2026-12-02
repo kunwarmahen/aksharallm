@@ -20,7 +20,7 @@ circles" and writes those integers. The rest of the chapter goes the way real im
 | G4c, larger | the same recipe at 128×128, same compression and token count | autoencoder top 5 31% (was 26%); drawings sharper but top 5 at g1 18% vs 22% (p 0.025) | [Larger photos](#larger-photos-built-2026-11-24) |
 | G5 | eight frames at once: shapes that move as the caption says | every frame right and moved the right way: 86% seen, 87% on circles moving up (never trained), motion 98–100%; a 39M model 95% / 97.5% | [G5](#g5-moving-pictures-2026-11-25) |
 | G5b | bouncing shapes: the next frames predicted from the first, against the simulator | two given frames: bounces learned but speed misread, 20% of seen clips within 2 px in every frame; three given 74%; **four given 97%** | [G5b](#g5b-bouncing-shapes-2026-11-27) |
-| G5c | collisions: the shapes also bounce off each other, elastically | learned which way shapes turn (94% of after-collision frames, vs 3% for the bounce-only model) but not exactly: 3.3% of colliding clips within 2 px (walls-only 4.0%), **6.9% at twice the steps**; colliding triangles, never trained, follow in 44–50% | [G5c](#g5c-collisions-2026-12-01) |
+| G5c | collisions: the shapes also bounce off each other, elastically | learned which way shapes turn (94% of after-collision frames, vs 3% for the bounce-only model) but not exactly: 3.3% of colliding clips within 2 px (walls-only 4.0%), **6.9% at twice the steps**; colliding triangles, never trained, follow in 44–50%; a held-out collision **angle** follows in 91% (the rule transfers) | [G5c](#g5c-collisions-2026-12-01) |
 
 Lessons 29–39 break one piece each: the judge, guidance, the velocity, the latent's scale, a
 held-out phrasing, the contrastive targets, the side the padding goes on, the sign of the
@@ -1685,7 +1685,48 @@ shape never seen colliding. The angle run asks whether that is the shape or the 
 
 ![true clips above, drawn below: colliding clips, 60k steps](img/flow-collide-shapes-long.png)
 
-The held-out angle is queued behind it; its result goes here.
+**Measured: a held-out angle (2026-12-01/02).** `flow-collide-angle-shapes`, 30k steps in 2 h 48
+min (val 0.117). The 1,140 clips of the angle world, paired with `flow-collide-shapes`, which did
+see near-vertical collisions (and never saw triangles collide; in this world they do):
+
+| clips | control (saw vertical collisions) | angle model (never saw one) | angle only / control only | p |
+|---|---|---|---|---|
+| seen (900), within 2 px | 30.1% | 28.1% | 43 / 61 | 0.10 |
+| · colliding (512) | 3.1% | 3.3% | 10 / 9 | 1.0 |
+| · apart (388) | 65.7% | 60.8% | | |
+| held out: purple triangles | 28.3% | 17.5% | 1 / 14 | 0.001 |
+| held out: **vertical collisions** | 2.5% | 0.8% | 0 / 2 | 0.5 |
+
+| follows the collision | control | angle model |
+|---|---|---|
+| seen colliding | 86.4% | 95.4% |
+| purple triangles | 41.4% | **91.6%** |
+| **vertical collisions** | 85.6% | **91.1%** |
+
+Ceiling through the autoencoder 100% in every group; walls only gets 3.3% of the vertical group.
+
+**The rule transferred to an angle it never saw.** A model that never trained on a near-vertical
+collision turns the shapes the right way after one in 91% of frames, as often as after the
+collisions it did see (95%), and more often than the control that trained on them (86%, which
+loses frames to the triangles it never saw collide). Within 2 px neither model gets the vertical
+group (0.8 and 2.5%, too few to tell apart): the outgoing velocity is the open problem at every
+angle, and its error after a held-out collision grows a little faster (9.3 px by frame 8 against
+7.7 for seen collisions).
+
+**And it settles the triangles.** Here triangles collide in training, and purple triangles,
+held out only as a colour-and-shape pair, follow the collision in 92% of frames (they *look*
+right in 96%), against 41–50% in the collide world where triangles never collided. So the
+collide world's triangle failure was about **never having seen that shape collide, and so never
+close up**, not a rule that failed to generalise. One number goes the other way and is not
+explained: purple triangles within 2 px are worse for the angle model (17.5% against 28.3%,
+1–14), mostly on clips where they stay apart (its apart clips are also lower, 60.8% against
+65.7%), so its drawing of where shapes are is a little less exact while its physics is better.
+
+![true clips above, drawn below: the held-out angle](img/flow-collide-angle-shapes.png)
+
+What is left is the same everywhere: shapes turn the right way, and the outgoing speed is read
+about 1–2 px a frame wrong. The next lever is precision, not data: a finer latent, a bigger model
+(which fixed counting in G5), or more frames after contact.
 
 ## Traps to keep
 

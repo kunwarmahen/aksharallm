@@ -907,9 +907,10 @@ only 3.3% of colliding clips stay within 2 px (bounce model 2.9%, walls only 4.0
 triangles, never trained, follow in only 44%: it learned which way shapes turn, not the outgoing
 speed to a pixel, and not independently of the shape ([doc 26](26-pictures.md) § G5c). Twice the steps
 (`scripts/audio.sh flow-collide-shapes-long`) doubles the colliding clips within 2 px (3.3 → 6.9%,
-24–4) and follows the collision in 98% of frames, but leaves colliding triangles at 1.7%. Next, a held-out collision angle
-(`bounces --world collide-angle`, then `scripts/audio.sh flow-collide-angle-shapes`), which tests
-the rule on shapes training saw collide. In the
+24–4) and follows the collision in 98% of frames, but leaves colliding triangles at 1.7%. A held-out collision angle
+(`bounces --world collide-angle`, then `scripts/audio.sh flow-collide-angle-shapes`) tests the rule
+on shapes training saw collide: collisions from above or below, never trained, turn the right way
+in 91% of frames, as often as seen ones, so the rule transfers; precision is what is left. In the
 portal: Pictures → Bouncing shapes (G5b) and collisions (G5c), world *collide*.
 
 **How you know G2 worked:** first run, 56 minutes on the card: 99% of seen captions and 100% of
