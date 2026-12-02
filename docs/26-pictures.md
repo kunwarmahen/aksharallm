@@ -1745,8 +1745,7 @@ python -m aksharallm.pictures bounce-compare logs/pictures/bounce-flow-collide-s
 ```
 
 Memory is estimated at ~19–20 GB of 24 (activations scale with width and head count, both 1.5×),
-so it trains only with the card to itself. Queued for the night windows from 2026-12-03 (~6 h,
-two nights); its result goes here.
+so it trains only with the card to itself. Queued 2026-12-02, by day from 08:00 (~6 h); its result goes here.
 
 ## Traps to keep
 
