@@ -723,13 +723,14 @@ def _print_bounce(rep: dict) -> None:
                 ("  apart", rep.get("seen_apart"))]
     rows += [(f"held out: {k}", v) for k, v in rep["held_out"].items()]
     if walls:
-        print("                         n     all   looks  within  median  | straight on  frozen  walls only")
+        print("                         n     all   looks  within  median  | straight on  frozen  walls only  from pixels")
     for label, g in rows:
         if g:
             med = "    –" if g["median_error"] is None else f"{g['median_error']:5.2f}"
             print(f"  {label:<23}{g['n']:>4} {g['all'] * 100:6.1f}% {g['looks'] * 100:6.1f}% "
                   f"{g['where'] * 100:6.1f}%  {med}px |   {g['straight on'] * 100:6.1f}%  "
-                  f"{g['frozen'] * 100:5.1f}%" + (f"   {g['walls only'] * 100:6.1f}%" if walls else ""))
+                  f"{g['frozen'] * 100:5.1f}%" + (f"   {g['walls only'] * 100:6.1f}%" if walls else "")
+                  + (f"      {g['from pixels'] * 100:6.1f}%" if walls and "from pixels" in g else ""))
     for label, g in rows:
         if g and g.get("error_by_frame"):
             print(f"  median px from the physics, frame {rep.get('judged_from', 2) + 1} -> 8, {label.strip():<20}" + " ".join(

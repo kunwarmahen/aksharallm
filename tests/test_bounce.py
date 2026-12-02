@@ -434,3 +434,16 @@ def test_the_collide_follow_ups_change_one_thing_each():
     d = flat("flow-collide-shapes-big")
     assert {k for k in a if a[k] != d[k]} == {"flow.d_model", "flow.n_heads"}
     assert d["flow.d_model"] // d["flow.n_heads"] == a["flow.d_model"] // a["flow.n_heads"]   # head size kept
+
+
+def test_the_simulator_from_pixels_says_what_the_frames_allow():
+    # the exact physics started from the blob centres of the three given TRUE frames: far above
+    # walls only where shapes meet, nearly perfect where they do not, and triangles (whose blob
+    # centre is not their nominal centre) as readable as the rest once the offset is undone
+    items = B.test_set(n_seen=200, n_each=40, world="collide")
+    true = np.stack([B.render_bounce(it["fact"], it["seed"]) for it in items])
+    r = B.score(items, true, true, 3)
+    assert r["seen_colliding"]["from pixels"] >= 0.55 > 0.15 > r["seen_colliding"]["walls only"]
+    assert r["seen_apart"]["from pixels"] >= 0.85
+    assert r["held_out"]["triangles colliding"]["from pixels"] >= 0.35
+    assert abs(B.centroid_offset("triangle")[0]) > 1 and not B.centroid_offset("circle").any()

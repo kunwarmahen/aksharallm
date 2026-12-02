@@ -452,6 +452,63 @@ def follows(drawn: np.ndarray, item: dict, given: int = CONTEXT, start: int | No
     return out
 
 
+def _matched(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """`b`'s rows reordered to sit nearest `a`'s (the same shapes, one frame later)."""
+    best = min(itertools.permutations(range(len(b))),
+               key=lambda p: float(np.linalg.norm(b[list(p)] - a, axis=1).sum()))
+    return b[list(best)]
+
+
+_OFFSETS: dict = {}
+
+
+def centroid_offset(shape: str, size: int = IMAGE_SIZE) -> np.ndarray:
+    """Where a shape's blob centre sits relative to the centre it was drawn at, averaged over
+    sub-pixel placements (a triangle's centroid is below its nominal centre). The physics moves
+    the nominal centre, so a reader of blob centres must undo this before simulating."""
+    if shape not in _OFFSETS:
+        offs = []
+        for dy in np.linspace(0, 1, 5, endpoint=False):
+            for dx in np.linspace(0, 1, 5, endpoint=False):
+                cy, cx = size / 2 + dy, size / 2 + dx
+                ys, xs = np.nonzero(_RENDER[shape](size, cy, cx, RADIUS))
+                offs.append((ys.mean() - cy, xs.mean() - cx))
+        _OFFSETS[shape] = np.mean(offs, 0)
+    return _OFFSETS[shape]
+
+
+def from_pixels(true_clip: np.ndarray, item: dict, given: int = CONTEXT, start: int | None = None,
+                reader=None) -> bool:
+    """G5c's fourth baseline, "simulator from pixels": read every shape's centre off the given
+    frames of the TRUE clip (`reader`, default `centres`), fit a straight line through them
+    (least squares over the given frames: rendered centres are whole-pixel-ish, so two frames
+    alone misread the speed), and run the exact simulator forward from the fitted position and
+    velocity. It is what a perfect physicist who could only see the pixels would draw, so it says
+    how much of a model's miss the frames themselves cannot settle. Positions only, like the
+    others; False if the given frames show the wrong number of shapes."""
+    start = given if start is None else start
+    reader = reader or centres
+    n = item["fact"]["count"]
+    seen = [reader(true_clip[t]) for t in range(given)]
+    if any(len(c) != n for c in seen):
+        return False
+    P = [seen[0]]
+    for c in seen[1:]:
+        P.append(_matched(P[-1], c))
+    P = np.stack(P)                                            # (given, n, 2)
+    tt = np.arange(given, dtype=float)[:, None, None]
+    v = ((tt - tt.mean()) * (P - P.mean(0))).sum(0) / ((tt - tt.mean()) ** 2).sum()
+    off = centroid_offset(item["fact"]["shape"])
+    last = P.mean(0) + v * (given - 1 - tt.mean()) - off      # fitted nominal centre, last given frame
+    pred, _ = trajectory(last, v, frames=FRAMES - given + 1,
+                         collide=collides_world(world_of(item["fact"])))
+    pred = pred + off                                          # back to where the blobs will be
+    # held to the true clip's blob centres, best pairing, exactly as a drawing is judged (a
+    # triangle's blob centre is not its nominal centre, and blobs come in scan order)
+    return all(position_error(pred[t - given + 1], reader(true_clip[t])) <= TOL
+               for t in range(start, FRAMES))
+
+
 def bounces_from(item: dict, start: int) -> bool:
     """Whether this clip bounces in the frames judged from `start` on. Recomputed from the
     simulator, never read from the item: an item's stored `bounces` is for the corpus's own
@@ -477,6 +534,8 @@ def score(items: list[dict], drawn: np.ndarray, true: np.ndarray, given: int = C
     world = world_of(items[0]["fact"]) if items else "bounce"
     kinds = ("straight on", "frozen") + (("walls only",) if collides_world(world) else ())
     base = {k: [baseline(it["fact"], it["seed"], k, given, start) for it in items] for k in kinds}
+    if collides_world(world):     # G5c: the exact physics, started from what the pixels show
+        base["from pixels"] = [from_pixels(t, it, given, start) for t, it in zip(true, items)]
     bounced = [bounces_from(it, start) for it in items]
     met = [collides_from(it, start) for it in items]
 

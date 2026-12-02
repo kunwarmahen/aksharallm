@@ -911,8 +911,9 @@ speed to a pixel, and not independently of the shape ([doc 26](26-pictures.md) Â
 (`bounces --world collide-angle`, then `scripts/audio.sh flow-collide-angle-shapes`) tests the rule
 on shapes training saw collide: collisions from above or below, never trained, turn the right way
 in 91% of frames, as often as seen ones, so the rule transfers; precision is what is left. A bigger
-model (`scripts/audio.sh flow-collide-shapes-big`, 86M against 39M, matched in compute by the
-60k-step run) is the arm for that. In the
+model (`scripts/audio.sh flow-collide-shapes-big`, 86M) helps per step (5.5%) but not past the
+60k-step run, and the report's **from pixels** column (the exact physics started from what the
+given frames show: 75%) says the frames carry the answer: the model is the limit. In the
 portal: Pictures â†’ Bouncing shapes (G5b) and collisions (G5c), world *collide*.
 
 **How you know G2 worked:** first run, 56 minutes on the card: 99% of seen captions and 100% of

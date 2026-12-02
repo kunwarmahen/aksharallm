@@ -20,7 +20,7 @@ circles" and writes those integers. The rest of the chapter goes the way real im
 | G4c, larger | the same recipe at 128×128, same compression and token count | autoencoder top 5 31% (was 26%); drawings sharper but top 5 at g1 18% vs 22% (p 0.025) | [Larger photos](#larger-photos-built-2026-11-24) |
 | G5 | eight frames at once: shapes that move as the caption says | every frame right and moved the right way: 86% seen, 87% on circles moving up (never trained), motion 98–100%; a 39M model 95% / 97.5% | [G5](#g5-moving-pictures-2026-11-25) |
 | G5b | bouncing shapes: the next frames predicted from the first, against the simulator | two given frames: bounces learned but speed misread, 20% of seen clips within 2 px in every frame; three given 74%; **four given 97%** | [G5b](#g5b-bouncing-shapes-2026-11-27) |
-| G5c | collisions: the shapes also bounce off each other, elastically | learned which way shapes turn (94% of after-collision frames, vs 3% for the bounce-only model) but not exactly: 3.3% of colliding clips within 2 px (walls-only 4.0%), **6.9% at twice the steps**; colliding triangles, never trained, follow in 44–50%; a held-out collision **angle** follows in 91% (the rule transfers) | [G5c](#g5c-collisions-2026-12-01) |
+| G5c | collisions: the shapes also bounce off each other, elastically (the exact physics from the pixels: 75% of colliding clips) | learned which way shapes turn (94% of after-collision frames, vs 3% for the bounce-only model) but not exactly: 3.3% of colliding clips within 2 px (walls-only 4.0%), **6.9% at twice the steps**; colliding triangles, never trained, follow in 44–50%; a held-out collision **angle** follows in 91% (the rule transfers) | [G5c](#g5c-collisions-2026-12-01) |
 
 Lessons 29–39 break one piece each: the judge, guidance, the velocity, the latent's scale, a
 held-out phrasing, the contrastive targets, the side the padding goes on, the sign of the
@@ -1728,7 +1728,7 @@ What is left is the same everywhere: shapes turn the right way, and the outgoing
 about 1–2 px a frame wrong. The next lever is precision, not data: a finer latent, a bigger model
 (which fixed counting in G5), or more frames after contact.
 
-### A bigger model (queued 2026-12-02)
+### A bigger model, and what the pixels allow (2026-12-02)
 
 Not a finer latent: the shapes autoencoder already carries these clips exactly (ceiling 100%,
 0.31 px at worst), and G3's finer VQ latent was the harder one to learn. So the next arm is size.
@@ -1745,7 +1745,47 @@ python -m aksharallm.pictures bounce-compare logs/pictures/bounce-flow-collide-s
 ```
 
 Memory is estimated at ~19–20 GB of 24 (activations scale with width and head count, both 1.5×),
-so it trains only with the card to itself. Queued 2026-12-02, by day from 08:00 (~6 h); its result goes here.
+so it trains only with the card to itself.
+
+**Measured (2026-12-02, by day):** 19.0 GB as estimated, 0.54 s/step (1.7× the 39M model, not the
+2.2× estimated), 30k steps in 4 h 43 min, val 0.116 (best step 29,000). So it had about 83% of the
+60k run's GPU time, not the same: the compute comparison slightly favours the smaller model.
+
+| clips within 2 px | 39M, 30k steps (2 h 55 m) | **86M, 30k steps (4 h 43 m)** | 39M, 60k steps (5 h 41 m) |
+|---|---|---|---|
+| seen (900) | 30.3% | 35.1% (68 / 25 vs 30k, p 1e-5) | 38.3% (vs big 55 / 26, p 0.002) |
+| · colliding (547) | 3.3% | 5.5% (18 / 6, p 0.02) | 6.9% (vs big 17 / 9, p 0.17) |
+| · apart (353) | 72.2% | 81.0% | 87.0% |
+| held out: triangles colliding | 1.7% | 0.8% | 1.7% |
+| follows the collision (seen / triangles) | 94.4 / 43.8% | 95.5 / 56.1% | 97.8 / 50.2% |
+
+Size helps per step, as steps do, and neither changes the picture: every arm keeps 3–7% of
+colliding clips within 2 px. Unlike counting in G5, size did not beat steps.
+
+**So is the outgoing speed even readable?** A fourth baseline answers it: **from pixels**
+(`from_pixels`), the exact simulator started from what the three given *true* frames show, each
+shape's blob centre, a straight line fitted through them (least squares: rendered centres are
+whole-pixel-ish, and two frames alone misread the speed; that version gets 49%), and each shape's
+centroid offset undone (`centroid_offset`: a triangle's blob centre is 1.9 px below its nominal
+centre, and walls reflect the nominal centre; without it triangles score 5%). It is held to the
+true clip's blob centres, as a drawing is.
+
+| clips within 2 px | walls only | **from pixels** | best model |
+|---|---|---|---|
+| seen, colliding | 4.0% | **74.8%** | 6.9% |
+| seen, apart | 100% | 97.2% | 87.0% |
+| held out: triangles colliding | 3.3% | 58.3% | 1.7% |
+| angle world: vertical collisions | 3.3% | 67.5% | 0.8–2.5% |
+
+The frames carry the outgoing velocity: a physicist who could see only these pixels keeps three
+in four colliding clips within 2 px. The models keep one in fifteen. **The limit is what the model
+learns, not what the frames show**, and neither size nor steps has moved it much. The column is in
+every collide report now (backfilled into the earlier ones; it depends on the true clips only).
+
+![true clips above, drawn below: colliding clips, 86M](img/flow-collide-shapes-big.png)
+
+The lever not yet tried is data: G1's counting was fixed by eight times the pictures, not by size.
+The collide corpus is 48k clips, each seen ~40 times in 30k steps.
 
 ## Traps to keep
 
@@ -1882,7 +1922,9 @@ labelled by its angle of contact (vertical `shape-v`, horizontal `shape`, both s
 the angle corpus holds no vertical collision while every shape collides; the angle world's physics
 is the collide world's; and the two follow-up configs change one thing each (three more mutants
 red: the angle test reversed, a vertical contact not counted as a collision, vertical collisions
-not held out). Seven mutants went red (the impulse's sign, contact too close, two clean frames, colliding
+not held out); and the simulator from pixels beats walls only where shapes meet, is nearly
+perfect where they do not, and reads triangles once their centroid offset is undone (three more
+mutants red: collisions off, the offset dropped, a two-frame speed in place of the fit). Seven mutants went red (the impulse's sign, contact too close, two clean frames, colliding
 triangles not held out, walls only falling back to straight on, collisions ignored when a clip is
 rendered, and the approach test removed, which survived the first five tests and is what the
 separating-pair test was written for). [Lesson 39](lessons/39-collisions.md) removes it.
