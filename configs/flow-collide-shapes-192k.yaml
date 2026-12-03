@@ -1,0 +1,62 @@
+# G5c with four times the data (docs/26 § "G5c: collisions" → "Four times the data"):
+# flow-collide-shapes with the corpus and its latents changed and nothing else (a test pins it).
+# 192,000 clips instead of 48,000 (same seed, so the first 48,000 are the same clips), at the same
+# 30k steps, so each clip is seen ~10 times instead of ~40. Neither size nor steps took the
+# colliding clips past 7% within 2 px while the exact physics from the same pixels keeps 75%;
+# G1's counting was fixed by eight times the pictures. Paired with flow-collide-shapes.
+#
+#   python -m aksharallm.pictures bounces --world collide --n 192000 --out data/vision/collide192k
+#   python -m aksharallm.pictures video-latents ae-shapes --corpus data/vision/collide192k \
+#       --out data/pictures/latents-ae-shapes-collide192k
+#   scripts/audio.sh flow-collide-shapes-192k
+#   python -m aksharallm.pictures bounce-report flow-collide-shapes-192k
+name: flow-collide-shapes-192k
+
+flow:
+  space: latent
+  image_size: 8           # set from the latents (8 frames x 8 channels x 8x8)
+  channels: 8
+  frames: 8
+  context_frames: 3       # frames 1-3 given (the real ones); 4-8 predicted
+  patch: 1                # one token per latent cell: 8 x 64 = 512 tokens
+  d_model: 512
+  n_layers: 12
+  n_heads: 8
+  dropout: 0.0
+  cfg_drop: 0.1
+  sample_steps: 50
+  tokenizer: checkpoints/ae-shapes/ckpt_best.pt       # wrote the latents, decodes every frame
+  score_tokenizer: null
+  books: 2
+  text: checkpoints/tiny/ckpt_best.pt
+  text_tokenizer: data/tinystories/tokenizer.json
+  text_len: 12
+
+data:
+  corpus: data/vision/collide192k
+  latents: data/pictures/latents-ae-shapes-collide192k
+  codes: none
+
+optim:
+  lr: 3.0e-4
+  min_lr_ratio: 0.1
+  warmup_steps: 1000
+  weight_decay: 0.0
+  beta1: 0.9
+  beta2: 0.99
+  grad_clip: 1.0
+  schedule: cosine
+
+train:
+  out_dir: checkpoints/flow-collide-shapes-192k
+  batch_size: 64
+  max_steps: 30000
+  eval_every: 1000
+  eval_batches: 8
+  sample_every: 5000
+  sample_k: 2
+  sample_guidance: 1.0
+  ckpt_every: 2000
+  log_every: 50
+  seed: 1337
+  resume: auto

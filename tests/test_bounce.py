@@ -434,6 +434,9 @@ def test_the_collide_follow_ups_change_one_thing_each():
     d = flat("flow-collide-shapes-big")
     assert {k for k in a if a[k] != d[k]} == {"flow.d_model", "flow.n_heads"}
     assert d["flow.d_model"] // d["flow.n_heads"] == a["flow.d_model"] // a["flow.n_heads"]   # head size kept
+    e = flat("flow-collide-shapes-192k")
+    assert {k for k in a if a[k] != e[k]} == {"data.corpus", "data.latents"}
+    assert "192k" in e["data.corpus"] and "192k" in e["data.latents"]
 
 
 def test_the_simulator_from_pixels_says_what_the_frames_allow():

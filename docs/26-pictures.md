@@ -1787,6 +1787,25 @@ every collide report now (backfilled into the earlier ones; it depends on the tr
 The lever not yet tried is data: G1's counting was fixed by eight times the pictures, not by size.
 The collide corpus is 48k clips, each seen ~40 times in 30k steps.
 
+### Four times the data (queued 2026-12-02)
+
+`flow-collide-shapes-192k` is `flow-collide-shapes` with a 192,000-clip corpus (same seed, so the
+first 48,000 clips are the same ones) and its latents, nothing else changed (a test pins it): the
+same 30k steps, so each clip is seen ~10 times instead of ~40. Paired with the 30k model (same
+steps) and the 60k one.
+
+```bash
+python -m aksharallm.pictures bounces --world collide --n 192000 --out data/vision/collide192k
+python -m aksharallm.pictures video-latents ae-shapes --corpus data/vision/collide192k \
+    --out data/pictures/latents-ae-shapes-collide192k
+scripts/audio.sh flow-collide-shapes-192k
+python -m aksharallm.pictures bounce-report flow-collide-shapes-192k
+```
+
+If the colliding clips move well past 7% within 2 px, the model had been memorising collisions
+rather than learning them; if not, the limit is the architecture's reading of contact geometry.
+Queued for the night window of 2026-12-03 (~3 h); its result goes here.
+
 ## Traps to keep
 
 1. **A score that borrows a name it does not earn.** There is no FID here: FID needs a
