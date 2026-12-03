@@ -328,9 +328,32 @@ async function showBounceReport(name) {
     + `judged from frame ${(r.judged_from ?? r.context) + 1}, `
     + `guidance ${r.guidance}. <em>all</em> = right in all judged frames and every shape within `
     + `${r.tol} px of the physics.`;
+  showNoise(r);
   const labels = ['true clip above, drawn below: bouncing clips of each group', 'drawn clips, looping'];
   $('#pc-bounce-gallery').innerHTML = (r.gallery_png || []).map((src, i) => `<figure><img src="${src}" `
     + `loading="lazy" alt="${escHtml(labels[i] || '')}"><figcaption>${escHtml(labels[i] || '')}</figcaption></figure>`).join('');
+}
+
+// A several-draws report (bounce-report --draws K): its table is the consensus of K draws, and
+// this one says how much of a single draw's miss was the sampler's noise.
+function showNoise(r) {
+  const t = $('#pc-bounce-noise'); const note = $('#pc-bounce-noise-note');
+  t.hidden = note.hidden = !r.noise;
+  if (!r.noise) return;
+  const name = (g) => g.replace(/^seen_/, 'seen, ').replace(/_/g, ' ');
+  t.innerHTML = `<thead><tr><th>${r.draws} draws per clip</th><th>frames</th><th>one draw</th>`
+    + '<th title="distance from the draws\' average to the physics: the model\'s belief">bias</th>'
+    + '<th title="distance of the draws from their average: the sampler\'s noise">spread</th>'
+    + '<th title="spread² ÷ one draw²: the share of the miss that averaging draws removes">spread share</th>'
+    + `<th title="any one of the ${r.draws} draws right: an oracle, it needs the truth to pick">best of ${r.draws}</th></tr></thead><tbody>`
+    + Object.entries(r.noise).filter(([, n]) => n).map(([g, n]) => `<tr><td>${escHtml(name(g))}</td>`
+      + `<td>${fmt.int(n.frames)}</td><td>${fmt.num(n.single, 2)} px</td><td>${fmt.num(n.bias, 2)} px</td>`
+      + `<td>${fmt.num(n.spread, 2)} px</td><td>${pct(n.spread_share)}</td>`
+      + `<td>${pct((r.best_of || {})[g])}</td></tr>`).join('') + '</tbody>';
+  note.innerHTML = `The table above is the <em>consensus</em> of ${r.draws} draws: each shape's centre `
+    + 'averaged over the draws that look right. One draw² = bias² + spread², exactly. Spread is what '
+    + 'averaging draws (or a quieter sampler) can remove; bias is what the model believes, which no '
+    + 'sampler setting can. Pair it with its <code>-first</code> report (draw 0 alone) below.';
 }
 
 async function bounceCompare() {
@@ -348,8 +371,9 @@ async function bounceCompare() {
 
 function loadBounce(res) {
   const reps = res.bounce_reports || [];
-  const opts = reps.map((r) => `<option value="${escHtml(r.name)}">${escHtml(r.name)} — bouncing `
-    + `${pct(r.bouncing)}</option>`).join('');
+  const opts = reps.map((r) => `<option value="${escHtml(r.name)}">${escHtml(r.name)} — `
+    + (r.world && r.world !== 'bounce' ? `colliding ${pct(r.colliding)}` : `bouncing ${pct(r.bouncing)}`)
+    + (r.draws ? `, consensus of ${r.draws}` : '') + '</option>').join('');
   for (const id of ['#pc-bounce-report', '#pc-ba', '#pc-bb']) {
     const keep = $(id).value;
     $(id).innerHTML = opts;
@@ -559,6 +583,7 @@ registerTab('pictures', {
       guidance: Number($('#pc-bounce-g').value),
       judge_from: Number($('#pc-bounce-from').value) || null,
       world: $('#pc-bounce-world').value || null,
+      draws: Number($('#pc-bounce-draws').value) || 1,
     });
     $('#pc-bounces').onclick = () => pc.job.start({ kind: 'bounces', world: $('#pc-bounce-world').value || 'bounce' });
     $('#pc-bounce-read').onclick = () => pc.job.start({ kind: 'bounce-read', world: $('#pc-bounce-world').value || 'bounce', through: 'checkpoints/ae-shapes/ckpt_best.pt' });

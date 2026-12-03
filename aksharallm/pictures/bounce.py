@@ -452,11 +452,15 @@ def follows(drawn: np.ndarray, item: dict, given: int = CONTEXT, start: int | No
     return out
 
 
+def _perm(a: np.ndarray, b: np.ndarray) -> list[int]:
+    """The order of `b`'s rows that sits nearest `a`'s."""
+    return list(min(itertools.permutations(range(len(b))),
+                    key=lambda p: float(np.linalg.norm(b[list(p)] - a, axis=1).sum())))
+
+
 def _matched(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """`b`'s rows reordered to sit nearest `a`'s (the same shapes, one frame later)."""
-    best = min(itertools.permutations(range(len(b))),
-               key=lambda p: float(np.linalg.norm(b[list(p)] - a, axis=1).sum()))
-    return b[list(best)]
+    return b[_perm(a, b)]
 
 
 _OFFSETS: dict = {}
@@ -521,16 +525,19 @@ def collides_from(item: dict, start: int) -> bool:
     return collides(path_of(item["fact"], item["seed"])[1], start)
 
 
-def score(items: list[dict], drawn: np.ndarray, true: np.ndarray, given: int = CONTEXT,
-          start: int | None = None) -> dict:
+def score(items: list[dict], drawn: np.ndarray | None, true: np.ndarray, given: int = CONTEXT,
+          start: int | None = None, rows: list[dict] | None = None) -> dict:
     """Shares over each group, the seen clips split by whether they bounce in the judged
     frames, both baselines on the same clips, and the per-clip string that pairs reports.
     `given`: frames the model was shown; `start`: first judged frame (>= given), so a model
-    shown two frames can be judged on the same frames as one shown three."""
+    shown two frames can be judged on the same frames as one shown three. `rows`: verdicts
+    already made (the consensus of several draws, which is positions rather than a picture);
+    then `drawn` may be None and `follows` is left out."""
     start = given if start is None else start
     if start < given:
         raise ValueError(f"cannot judge frame {start + 1}: the model was given it")
-    rows = [judge(d, t, it["fact"], start) for d, t, it in zip(drawn, true, items)]
+    if rows is None:
+        rows = [judge(d, t, it["fact"], start) for d, t, it in zip(drawn, true, items)]
     world = world_of(items[0]["fact"]) if items else "bounce"
     kinds = ("straight on", "frozen") + (("walls only",) if collides_world(world) else ())
     base = {k: [baseline(it["fact"], it["seed"], k, given, start) for it in items] for k in kinds}
@@ -541,8 +548,8 @@ def score(items: list[dict], drawn: np.ndarray, true: np.ndarray, given: int = C
 
     judged = [it | {"bounces": b, "meets": m}                # events in the judged frames
               for it, b, m in zip(items, bounced, met)]
-    fol = ([follows(d, it, given, start) for d, it in zip(drawn, items)] if collides_world(world)
-           else [[] for _ in items])
+    fol = ([follows(d, it, given, start) for d, it in zip(drawn, items)]
+           if collides_world(world) and drawn is not None else [[] for _ in items])
 
     def share(sel):
         idx = [i for i, it in enumerate(judged) if sel(it)]
@@ -629,6 +636,140 @@ def report(model, tokenizer, *, n_seen: int = 900, n_each: int = 120, guidance: 
               "tol": TOL, "context": given, "judged_from": start,
               "seconds": round(time.time() - t0, 1)})
     return r, true, drawn
+
+
+# ---- several draws per clip: how much of the miss is the sampler's own noise? -----------
+
+#: draw k of a clip is seeded `seed + k * DRAW_SEED`, so draw 0 is exactly the one-draw report
+DRAW_SEED = 1_000_003
+
+
+def pool(centres_k: list[np.ndarray], true_c: np.ndarray) -> tuple[float, tuple | None]:
+    """One frame of one clip, drawn K times. `centres_k`: the centres of every draw that looks
+    right (count, colour, shape); `true_c`: the physics. Returns the consensus's error (the
+    draws' centres averaged, each draw matched to the first one's order -- never to the truth,
+    which would leak where the answer is) and, with two or more draws, the decomposition
+
+        mean over draws |draw - truth|^2  =  |average - truth|^2  +  mean over draws |draw - average|^2
+                 single^2                  =        bias^2         +            spread^2
+
+    as (single^2, bias^2, spread^2), each a mean over shapes. It is an identity, not an
+    estimate: spread is the part averaging draws would remove, bias the part it never can."""
+    if not centres_k:
+        return float("inf"), None
+    ref = centres_k[0]
+    A = np.stack([ref] + [_matched(ref, c) for c in centres_k[1:]])       # (K, n, 2)
+    mean = A.mean(0)
+    err = position_error(mean, true_c)
+    if len(A) < 2:
+        return err, None
+    order = _perm(true_c, mean)                       # the same shape for every draw and the mean
+    A, mean = A[:, order], mean[order]
+    single = float(((A - true_c) ** 2).sum(-1).mean())
+    bias = float(((mean - true_c) ** 2).sum(-1).mean())
+    spread = float(((A - mean) ** 2).sum(-1).mean())
+    return err, (single, bias, spread)
+
+
+def _read_draw(clip: np.ndarray, fact: dict, start: int) -> list[tuple[bool, np.ndarray]]:
+    """(looks right, centres) for every judged frame of one drawn clip."""
+    out = []
+    for t in range(start, FRAMES):
+        r = read(clip[t])
+        out.append((all(r[k] == fact[k] for k in ("count", "colour", "shape")), centres(clip[t])))
+    return out
+
+
+def _selections(items: list[dict], start: int) -> dict[str, list[int]]:
+    met = [collides_from(it, start) for it in items]
+    out = {"seen": [i for i, it in enumerate(items) if it["group"] == "seen"]}
+    if items and collides_world(world_of(items[0]["fact"])):
+        out["seen_colliding"] = [i for i in out["seen"] if met[i]]
+        out["seen_apart"] = [i for i in out["seen"] if not met[i]]
+    for g in groups_in(items):
+        out[g] = [i for i, it in enumerate(items) if it["group"] == g]
+    return out
+
+
+def several(items: list[dict], drawn_k: list[np.ndarray], true: np.ndarray, given: int = CONTEXT,
+            start: int | None = None) -> dict:
+    """K drawings of every clip -> the consensus report (positions averaged over the draws that
+    look right; its `correct` pairs with the one-draw report of draw 0), plus `best_of` (any one
+    draw right: an oracle, it needs the truth to pick) and `noise` (bias and spread, `pool`)."""
+    start = given if start is None else start
+    K = len(drawn_k)
+    reads = [[_read_draw(d[i], it["fact"], start) for i, it in enumerate(items)] for d in drawn_k]
+    rows, terms, best = [], [], []
+    for i, it in enumerate(items):
+        errs, per, tm, ok = [], [], [], [True] * K
+        for j, t in enumerate(range(start, FRAMES)):
+            tc = centres(true[i, t])
+            good = [c for k in range(K) if reads[k][i][j][0]
+                    and len(c := reads[k][i][j][1]) == len(tc)]
+            e, d = pool(good, tc)
+            errs.append(e)
+            per.append(bool(good))
+            tm.append(d)
+            for k in range(K):
+                lk, c = reads[k][i][j]
+                ok[k] = ok[k] and lk and position_error(c, tc) <= TOL
+        worst = max(errs)
+        finite = [e for e in errs if np.isfinite(e)]
+        rows.append({"looks": all(per), "where": worst <= TOL, "all": all(per) and worst <= TOL,
+                     "errors": [e if np.isfinite(e) else None for e in errs],
+                     "error": worst if np.isfinite(worst) else None,
+                     "mean_error": float(np.mean(finite)) if finite else None})
+        terms.append(tm)
+        best.append(any(ok))
+    rep = score(items, None, true, given, start, rows=rows)
+    sel = _selections(items, start)
+
+    def noise(idx):
+        cells = [terms[i][j] for i in idx for j in range(FRAMES - start) if terms[i][j]]
+        if not cells:
+            return None
+        s, b, p = (float(np.sum([c[x] for c in cells])) for x in range(3))
+        by = []
+        for j in range(FRAMES - start):
+            cj = [terms[i][j] for i in idx if terms[i][j]]
+            by.append(None if not cj else {
+                "single": float(np.sqrt(np.mean([c[0] for c in cj]))),
+                "bias": float(np.sqrt(np.mean([c[1] for c in cj]))),
+                "spread": float(np.sqrt(np.mean([c[2] for c in cj])))})
+        return {"frames": len(cells), "single": float(np.sqrt(s / len(cells))),
+                "bias": float(np.sqrt(b / len(cells))), "spread": float(np.sqrt(p / len(cells))),
+                "spread_share": p / s if s else None, "by_frame": by}
+
+    rep["noise"] = {g: noise(idx) for g, idx in sel.items()}
+    rep["best_of"] = {"correct": "".join("1" if b else "0" for b in best),
+                      **{g: (float(np.mean([best[i] for i in idx])) if idx else None)
+                         for g, idx in sel.items()}}
+    rep["draws"] = K
+    return rep
+
+
+def draws_report(model, tokenizer, *, draws: int = 8, n_seen: int = 900, n_each: int = 120,
+                 guidance: float = 1.0, steps: int | None = None, seed: int = 0,
+                 device: str = "cpu", batch: int = 32, judge_from: int | None = None,
+                 world: str = "bounce") -> tuple[dict, dict, np.ndarray, np.ndarray]:
+    """Draw every test clip `draws` times. Returns (consensus report, the one-draw report of
+    draw 0 -- identical to `report` with the same seed --, true clips, draw 0's clips)."""
+    if draws < 2:
+        raise ValueError("several draws means at least two")
+    given = model.fc.context_frames
+    start = given if judge_from is None else judge_from
+    items = test_set(n_seen, n_each, world=world)
+    t0 = time.time()
+    drawn_k = []
+    for k in range(draws):
+        true, d = draw_from(model, tokenizer, items, guidance=guidance, steps=steps,
+                            seed=seed + k * DRAW_SEED, device=device, batch=batch)
+        drawn_k.append(d)
+    meta = {"items": items, "guidance": guidance, "steps": steps, "seed": seed, "tol": TOL,
+            "context": given, "judged_from": start, "seconds": round(time.time() - t0, 1)}
+    first = score(items, drawn_k[0], true, given, start) | meta
+    rep = several(items, drawn_k, true, given, start) | meta
+    return rep, first, true, drawn_k[0]
 
 
 def gallery(true: np.ndarray, drawn: np.ndarray, rep: dict, stem: Path) -> list[str]:

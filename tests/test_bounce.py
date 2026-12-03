@@ -450,3 +450,103 @@ def test_the_simulator_from_pixels_says_what_the_frames_allow():
     assert r["seen_apart"]["from pixels"] >= 0.85
     assert r["held_out"]["triangles colliding"]["from pixels"] >= 0.35
     assert abs(B.centroid_offset("triangle")[0]) > 1 and not B.centroid_offset("circle").any()
+
+
+# ---- several draws per clip: the sampler's noise against the model's belief -------------
+
+def _clip_shifted(fact, seed, shift, start):
+    """The true clip with every shape moved by `shift` (dy, dx) pixels in frames `start` on:
+    a drawing whose position is off by exactly that much and is otherwise right."""
+    from aksharallm.vision.image import _RENDER, COLOURS, IMAGE_SIZE
+    from aksharallm.pictures.reader import BACKGROUND
+    path, _ = B.path_of(fact, seed)
+    out = np.full((FRAMES, IMAGE_SIZE, IMAGE_SIZE, 3), BACKGROUND, dtype=np.uint8)
+    for t in range(FRAMES):
+        for cy, cx in path[t] + (np.asarray(shift, float) if t >= start else 0.0):
+            out[t][_RENDER[fact["shape"]](IMAGE_SIZE, cy, cx, B.RADIUS)] = COLOURS[fact["colour"]]
+    return out
+
+
+def _shifted_draws(items, shifts, start=B.CONTEXT):
+    true = np.stack([B.render_bounce(it["fact"], it["seed"]) for it in items])
+    return true, [np.stack([_clip_shifted(it["fact"], it["seed"], s, start) for it in items])
+                  for s in shifts]
+
+
+def test_one_draw_squared_is_bias_squared_plus_spread_squared():
+    """`pool`'s decomposition is an identity, and the consensus is the draws' average."""
+    rng = np.random.default_rng(0)
+    truth = np.array([[20.0, 20.0], [40.0, 44.0]])
+    draws = [truth + rng.normal(0, 2, truth.shape) + [1.5, -0.5] for _ in range(6)]
+    draws = [d[::-1] if k % 2 == 0 else d for k, d in enumerate(draws)]  # draw 0 not in truth's order
+    err, (single, bias, spread) = B.pool(draws, truth)
+    assert single == pytest.approx(bias + spread)
+    mean = np.mean([d[::-1] if k % 2 == 0 else d for k, d in enumerate(draws)], 0)
+    assert err == pytest.approx(B.position_error(mean, truth))
+    assert bias == pytest.approx(((mean - truth) ** 2).sum(-1).mean())
+    assert B.pool([truth], truth) == (0.0, None)          # one draw has no spread to speak of
+    assert B.pool([], truth)[0] == float("inf")
+
+
+def test_draws_scattered_around_the_physics_agree_on_it_and_draws_wrong_together_do_not():
+    """Noise: two draws 3 px either side each fail, their average is exact, and all of the
+    miss is spread. Belief: two draws 3 px off the same way stay 3 px off, all of it bias."""
+    items = B.test_set(n_seen=24, n_each=4)[:24]
+    true, scattered = _shifted_draws(items, [(0, 3), (0, -3)])
+    r = B.several(items, scattered, true)
+    one = B.score(items, scattered[0], true)
+    assert one["seen"]["all"] == 0.0 and r["seen"]["all"] == 1.0
+    assert r["noise"]["seen"]["spread_share"] == pytest.approx(1.0, abs=0.02)
+    assert r["best_of"]["seen"] == 0.0                     # no single draw was ever right
+    true, together = _shifted_draws(items, [(0, 3), (0, 3)])
+    r = B.several(items, together, true)
+    assert r["seen"]["all"] == 0.0
+    assert r["noise"]["seen"]["spread_share"] == pytest.approx(0.0, abs=0.02)
+    true, mixed = _shifted_draws(items, [(0, 3), (0, 0)])
+    assert B.several(items, mixed, true)["best_of"]["seen"] == 1.0      # one right draw is enough
+
+
+def test_draw_zero_is_the_one_draw_report_and_every_draw_has_its_own_noise(monkeypatch):
+    """`draws_report`'s first draw uses the report's own seed, so its one-draw report is the
+    ordinary one and the consensus pairs with it clip by clip."""
+    items = B.test_set(n_seen=6, n_each=1)
+    true = np.stack([B.render_bounce(it["fact"], it["seed"]) for it in items])
+    seeds = []
+
+    def fake_draw(model, tok, its, *, seed, **kw):
+        seeds.append(seed)
+        return true, true
+    monkeypatch.setattr(B, "draw_from", fake_draw)
+    monkeypatch.setattr(B, "test_set", lambda *a, **k: items)
+    model = type("M", (), {"fc": type("F", (), {"context_frames": B.CONTEXT})()})()
+    rep, first, _, _ = B.draws_report(model, None, draws=3, seed=5)
+    assert seeds == [5, 5 + B.DRAW_SEED, 5 + 2 * B.DRAW_SEED]
+    assert first["correct"] == B.score(items, true, true)["correct"] == rep["correct"]
+    assert first["seed"] == rep["seed"] == 5 and first["items"] == rep["items"]
+    assert rep["draws"] == 3
+    with pytest.raises(ValueError):
+        B.draws_report(model, None, draws=1)
+
+
+def test_the_portal_labels_a_consensus_report_and_passes_the_draws_on(tmp_path, monkeypatch):
+    import json
+
+    from aksharallm.portal.jobs import JobError
+    from aksharallm.portal.pictures import Pictures
+    out = tmp_path / "logs/pictures"
+    out.mkdir(parents=True)
+    g = {"n": 1, "all": 0.5}
+    (out / "bounce-c.json").write_text(json.dumps({"seen": g, "seen_colliding": g, "draws": 8,
+                                                   "world": "collide", "held_out": {}}))
+    p = Pictures(tmp_path)
+    assert p.bounce_reports()[0]["draws"] == 8
+    rel = "checkpoints/flow-c/ckpt_best.pt"
+    monkeypatch.setattr(p, "generators", lambda: [{"kind": "G5b", "rel": rel}])
+    seen = []
+    monkeypatch.setattr(p.jobs, "start", lambda argv, label: seen.append(argv) or {})
+    p.start({"kind": "bounce-report", "checkpoint": rel, "draws": 8})
+    assert seen[-1][-2:] == ["--draws", "8"]
+    p.start({"kind": "bounce-report", "checkpoint": rel})
+    assert "--draws" not in seen[-1]
+    with pytest.raises(JobError, match="draws"):
+        p.start({"kind": "bounce-report", "checkpoint": rel, "draws": 17})

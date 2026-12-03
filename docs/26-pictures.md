@@ -1834,6 +1834,58 @@ the problem is posed, not how much of it the model sees:
 
 ![true clips above, drawn below: colliding clips, 192k clips](img/flow-collide-shapes-192k.png)
 
+### Bias or noise? Several draws per clip (built 2026-12-03)
+
+Of the three, the last is checked first, because it needs no training and it decides between the
+other two. A flow model does not output *a* clip. It draws one from a distribution, and a
+different seed draws another. If the model's belief about the outgoing velocity is right *on
+average* and the misses are the sampler scattering around it, then averaging several draws (or a
+quieter sampler) fixes it and the problem is posed fine. If every draw makes the same mistake,
+the belief itself is wrong, and only a change to what the model learns (the state head, the
+rollout) can help.
+
+`bounce-report --draws K` draws every test clip K times (draw k seeded `seed + k * 1000003`,
+so **draw 0 is exactly the ordinary report**) and splits each shape's error, frame by frame, with
+an identity rather than an estimate:
+
+```
+mean over draws |draw - truth|²  =  |average - truth|²  +  mean over draws |draw - average|²
+           one draw²             =        bias²          +            spread²
+```
+
+```mermaid
+flowchart LR
+    C["a test clip<br/>(3 given frames)"] --> D0["draw 0"] & D1["draw 1"] & Dk["… draw K-1"]
+    D0 & D1 & Dk --> R["read every shape's centre<br/>(draws that look right only)"]
+    R --> M["match each draw to draw 0's order<br/>(never to the truth)"]
+    M --> A["average = the consensus"]
+    A --> J["judged like a drawing:<br/>every shape within 2 px"]
+    M --> S["spread: draws vs their average"]
+    A --> Bi["bias: average vs the physics"]
+```
+
+It writes two reports on the same clips and seed: `…-draws8-first.json` (draw 0 alone) and
+`…-draws8.json` (the consensus, with `noise` and `best_of`). `bounce-compare` pairs them, which is
+the controlled pair: the same checkpoint, the one change being the predictor. Read the noise
+table's **spread share** (spread² ÷ one draw²) on the colliding row: near 100% means averaging
+fixes it, near 0% means the model believes the wrong thing. `best of K` (any one draw right) is an
+oracle that needs the truth to pick, printed only to say whether a right answer is ever drawn at
+all. Two things keep the consensus honest: draws are matched to *draw 0's* order, so the truth
+never chooses which blob is which, and only draws that look right (count, colour, shape) are
+averaged, so a missing shape cannot drag a centre. The same night also runs the single draw at
+25 and 200 Euler steps (default 50) and at guidance 2, paired against the default report.
+
+```bash
+python -m aksharallm.pictures bounce-report flow-collide-shapes --draws 8 --device cuda
+python -m aksharallm.pictures bounce-compare <…-draws8-first.json> <…-draws8.json>
+python -m aksharallm.pictures bounce-report flow-collide-shapes --steps 200 --device cuda
+```
+
+On the CPU one draw of the 1,140 clips takes about 4 hours (32 clips: 392 s), so this is a night
+job (`logs/queue/noise-1204.sh`, Fri 12-04 00:30). A three-clip CPU smoke of the whole path put
+the colliding frames' spread share at 39% with two draws: a hint that most of the miss is
+belief, not noise, to be settled by the full run.
+
 ## Traps to keep
 
 1. **A score that borrows a name it does not earn.** There is no FID here: FID needs a
@@ -1883,7 +1935,7 @@ the problem is posed, not how much of it the model sees:
 | 20 | [`pictures/measure.py`](../aksharallm/pictures/measure.py) → `shrink` · [`pictures/clip.py`](../aksharallm/pictures/clip.py) → `picture_vectors` | larger photos: a 128-px drawing shrunk by the same area filter the 64-px corpus was packed with, before the 64-px judge sees it |
 | 21 | [`pictures/adversarial.py`](../aksharallm/pictures/adversarial.py) → `PatchDiscriminator`, `d_loss`, `g_loss`, `adaptive_weight` · [`measure.py`](../aksharallm/pictures/measure.py) → `sharpness` · [`photos.py`](../aksharallm/pictures/photos.py) → `recon_report`, `through` | sharper photos: the discriminator beside the pixel loss, its late start and adaptive weight in `train_ae.py`, and the fine-detail measure that says whether it worked |
 | 22 | [`pictures/video.py`](../aksharallm/pictures/video.py) → `render_clip`, `motion_of`, `judge_clip`, `encode_video_latents` · [`flow.py`](../aksharallm/pictures/flow.py) → `FlowModel.forward` (5-D input, `frame_emb`) | G5: the clip corpus as descriptions and seeds, the judge on every frame plus the centre's motion, every frame to the latent, and the flow model over eight frames in one sequence |
-| 23 | [`pictures/bounce.py`](../aksharallm/pictures/bounce.py) → `trajectory`, `state_of`, `judge`, `baseline` · [`flow.py`](../aksharallm/pictures/flow.py) → `flow_loss`, `sample` (`context_frames`) | G5b: the physics and its one rule about the given frames, the judge against the simulator, the two baselines, and the given frames held clean, fixed and loss-free. G5c: `_collide_path` (sub-steps, the approach test, the impulse), `CONTACT`, `CLEAN`, `held_out`'s colliding triangles, the `walls only` guess, `follows`, and the collide-angle world (`VERTICAL_DEG`, `shape-v`, `collides_vertically`) |
+| 23 | [`pictures/bounce.py`](../aksharallm/pictures/bounce.py) → `trajectory`, `state_of`, `judge`, `baseline` · [`flow.py`](../aksharallm/pictures/flow.py) → `flow_loss`, `sample` (`context_frames`) | G5b: the physics and its one rule about the given frames, the judge against the simulator, the two baselines, and the given frames held clean, fixed and loss-free. G5c: `_collide_path` (sub-steps, the approach test, the impulse), `CONTACT`, `CLEAN`, `held_out`'s colliding triangles, the `walls only` guess, `follows`, and the collide-angle world (`VERTICAL_DEG`, `shape-v`, `collides_vertically`). Several draws: `pool` (the bias/spread identity), `several`, `draws_report` (`DRAW_SEED`) |
 | 24 | [`portal/pictures.py`](../aksharallm/portal/pictures.py) · [`static/js/pictures.js`](../aksharallm/portal/static/js/pictures.js) | the Pictures tab: reports with the gallery inlined (paths re-checked to sit inside `logs/pictures/`), compare, inline Draw, jobs through `portal/jobs.py` |
 
 Tests: `tests/test_pictures.py`. They cover the reader on every count × colour × shape, the
@@ -1975,6 +2027,16 @@ mutants red: collisions off, the offset dropped, a two-frame speed in place of t
 triangles not held out, walls only falling back to straight on, collisions ignored when a clip is
 rendered, and the approach test removed, which survived the first five tests and is what the
 separating-pair test was written for). [Lesson 39](lessons/39-collisions.md) removes it.
+
+Several draws add four (`tests/test_bounce.py`, 34): one draw² is bias² + spread² and the
+consensus is the draws' average; two draws 3 px either side of the physics each fail while their
+consensus passes with all of the miss spread, two draws 3 px off the same way stay off with none
+of it spread, and one right draw makes best-of right; draw 0 uses the report's own seed, so its
+report is the ordinary one and pairs with the consensus; and the portal lists a consensus report
+and passes the draws to the job (refusing 17). Seven mutants red: the consensus taken from draw 0,
+spread measured against the truth, draw 0 seeded off by one, best-of as all-of, the average not
+re-ordered onto the truth (it survived until draw 0 was not in the truth's order), the draws not
+passed to the job, the range check dropped.
 
 G4b adds `tests/test_clip.py` (13): the reader on every scene and on a wrong size and place,
 a corpus that never draws its held-out combinations, scene captions round-tripping while shapes

@@ -915,8 +915,12 @@ model (`scripts/audio.sh flow-collide-shapes-big`, 86M) helps per step (5.5%) bu
 60k-step run, and the report's **from pixels** column (the exact physics started from what the
 given frames show: 75%) says the frames carry the answer: the model is the limit. Four times
 the clips at the same steps (`scripts/audio.sh flow-collide-shapes-192k`) changes nothing (2.7%):
-scaling the same model has run out, and what is left is how the problem is posed. In the
-portal: Pictures → Bouncing shapes (G5b) and collisions (G5c), world *collide*.
+scaling the same model has run out, and what is left is how the problem is posed. Before changing
+it, measure whether the miss is the sampler's noise or the model's belief: `python -m
+aksharallm.pictures bounce-report flow-collide-shapes --draws 8 --device cuda` draws every clip
+eight times and splits the error into bias and spread ([doc 26](26-pictures.md) § Bias or noise).
+In the portal: Pictures → Bouncing shapes (G5b) and collisions (G5c), world *collide*, **Draws per
+clip**.
 
 **How you know G2 worked:** first run, 56 minutes on the card: 99% of seen captions and 100% of
 the never-seen purple triangles drawn right, against 89% / 70% for the best G1, no copies.

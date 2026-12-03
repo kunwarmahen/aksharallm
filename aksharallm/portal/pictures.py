@@ -225,6 +225,7 @@ class Pictures:
                             "straight_on": (d.get("seen_bouncing") or {}).get("straight on"),
                             "world": d.get("world") or "bounce",
                             "colliding": (d.get("seen_colliding") or {}).get("all"),
+                            "draws": d.get("draws"),
                             "held_out": held})
             except (OSError, ValueError, KeyError, TypeError):
                 continue
@@ -588,8 +589,16 @@ class Pictures:
                 if not 2 <= int(frm) <= 8:
                     raise JobError("judge from frame 2–8")
                 argv += ["--judge-from", str(int(frm))]
+            draws = int(spec.get("draws") or 1)
+            if not 1 <= draws <= 16:
+                raise JobError("draws per clip 1–16")
+            if draws > 1:
+                argv += ["--draws", str(draws)]
             return self.jobs.start(argv, f"G5b report on {rel}: 1,140 test clips predicted from "
                                          f"their given frames, guidance {guidance:g}"
+                                         + (f", each drawn {draws} times (the sampler's noise "
+                                            f"against the model's belief; {draws}x one report)"
+                                            if draws > 1 else "")
                                          + (f", judged from frame {int(frm)}" if frm else "")
                                          + (f", {world} world" if world else ""))
         if kind in ("bounces", "bounce-read") and spec.get("world") not in (None, "", "bounce", "collide", "collide-angle"):

@@ -777,14 +777,21 @@ def cmd_bounce_read(args) -> int:
 
 
 def cmd_bounce_report(args) -> int:
-    from .bounce import gallery, report
+    from .bounce import draws_report, gallery, report
     device = _device(args.device)
     path, model, coder, blob = _load_video_model(args.checkpoint, device, predict=True)
     jf = None if args.judge_from is None else args.judge_from - 1      # frame number -> index
     trained = _trained_world(blob)
     world = args.world or trained
-    rep, true, drawn = report(model, coder, guidance=args.guidance, steps=args.steps,
-                              seed=args.seed, device=device, judge_from=jf, world=world)
+    first = None
+    if args.draws > 1:
+        rep, first, true, drawn = draws_report(model, coder, draws=args.draws,
+                                               guidance=args.guidance, steps=args.steps,
+                                               seed=args.seed, device=device, judge_from=jf,
+                                               world=world)
+    else:
+        rep, true, drawn = report(model, coder, guidance=args.guidance, steps=args.steps,
+                                  seed=args.seed, device=device, judge_from=jf, world=world)
     run = path.parent.name
     stem = f"bounce-{run}-step{blob.get('step')}-g{args.guidance:g}"
     if world != trained:        # a model judged in a world it never trained in
@@ -800,13 +807,48 @@ def cmd_bounce_report(args) -> int:
     print(f"{path} (G5b, step {blob.get('step')}): {len(rep['items'])} test clips, the first "
           f"{rep['context']} frames given, judged from frame {rep['judged_from'] + 1}, "
           f"guidance {args.guidance:g}, {rep['seconds']}s\n")
+    info = {"checkpoint": str(path), "run": run, "step": blob.get("step"),
+            "gallery": [f"{stem}/{n}" for n in names]}
+    if first is not None:       # draw 0 alone: the one-draw report this consensus pairs with
+        print("draw 0 alone (the ordinary one-draw report):")
+        _print_bounce(first)
+        f0 = root / RESULTS / f"{stem}-draws{args.draws}-first.json"
+        f0.write_text(json.dumps(first | info, indent=1))
+        print(f"\nwrote {f0}\n\nthe consensus of {args.draws} draws (each shape's centre "
+              f"averaged over the draws that look right):")
+        stem += f"-draws{args.draws}"
     _print_bounce(rep)
-    out = rep | {"checkpoint": str(path), "run": run, "step": blob.get("step"),
-                 "gallery": [f"{stem}/{n}" for n in names]}
+    if first is not None:
+        _print_noise(rep)
+    out = rep | info
     f = root / RESULTS / f"{stem}.json"
     f.write_text(json.dumps(out, indent=1))
-    print(f"\nwrote {f}  (gallery: {stem}/clips-pairs.png: true above drawn)")
+    print(f"\nwrote {f}  (gallery: {info['gallery'][0]}: true above drawn)")
+    if first is not None:
+        print(f"pair them: python -m aksharallm.pictures bounce-compare {f0} {f}")
     return 0
+
+
+def _print_noise(rep: dict) -> None:
+    """The sampler's noise against the model's belief, from a several-draws report."""
+    print(f"\n  of {rep['draws']} draws per clip: how far one draw is from the physics, split into "
+          "how far the draws' average is (bias) and how far the draws are from each other (spread)")
+    print("                          frames  one draw    bias  spread  spread share  best of "
+          f"{rep['draws']}")
+    for g, n in rep["noise"].items():
+        if n:
+            b = rep["best_of"].get(g)
+            print(f"  {g.replace('_', ' '):<24}{n['frames']:>6}  {n['single']:6.2f}px "
+                  f"{n['bias']:6.2f}px {n['spread']:6.2f}px     {n['spread_share'] * 100:5.1f}%   "
+                  + ("    –" if b is None else f"{b * 100:5.1f}%"))
+    c = rep["noise"].get("seen_colliding")
+    if c:
+        print("  colliding, by frame (one draw / bias / spread, px): " + "  ".join(
+            "–" if x is None else f"{x['single']:.1f}/{x['bias']:.1f}/{x['spread']:.1f}"
+            for x in c["by_frame"]))
+    print("  (one draw^2 = bias^2 + spread^2 exactly. Spread is what averaging draws removes; bias "
+          "is the model's belief, which no sampler setting can. best of = any one draw right, an "
+          "oracle that needs the truth to pick)")
 
 
 def cmd_bounce_compare(args) -> int:
@@ -1076,6 +1118,10 @@ def main(argv=None) -> int:
     s.add_argument("--judge-from", type=int, default=None, metavar="FRAME",
                    help="judge from this frame number (1-8) on; default: the first one the model "
                         "draws. Pair a 2-frame model with a 3-frame one with --judge-from 4")
+    s.add_argument("--draws", type=int, default=1, metavar="K",
+                   help="draw every clip K times (seeds seed + k*1000003, so draw 0 is the "
+                        "ordinary report): writes draw 0's report and the consensus of K, and "
+                        "splits the miss into the model's belief (bias) and the sampler's noise")
     s.add_argument("--world", choices=("bounce", "collide", "collide-angle"), default=None,
                    help="the test clips' world; default the one the model trained in. "
                         "--world collide on a bounce model: what never seeing a collision costs")
