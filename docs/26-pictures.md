@@ -20,7 +20,7 @@ circles" and writes those integers. The rest of the chapter goes the way real im
 | G4c, larger | the same recipe at 128×128, same compression and token count | autoencoder top 5 31% (was 26%); drawings sharper but top 5 at g1 18% vs 22% (p 0.025) | [Larger photos](#larger-photos-built-2026-11-24) |
 | G5 | eight frames at once: shapes that move as the caption says | every frame right and moved the right way: 86% seen, 87% on circles moving up (never trained), motion 98–100%; a 39M model 95% / 97.5% | [G5](#g5-moving-pictures-2026-11-25) |
 | G5b | bouncing shapes: the next frames predicted from the first, against the simulator | two given frames: bounces learned but speed misread, 20% of seen clips within 2 px in every frame; three given 74%; **four given 97%** | [G5b](#g5b-bouncing-shapes-2026-11-27) |
-| G5c | collisions: the shapes also bounce off each other, elastically (the exact physics from the pixels: 75% of colliding clips) | learned which way shapes turn (94% of after-collision frames, vs 3% for the bounce-only model) but not exactly: 3.3% of colliding clips within 2 px (walls-only 4.0%), **6.9% at twice the steps**; colliding triangles, never trained, follow in 44–50%; a held-out collision **angle** follows in 91% (the rule transfers) | [G5c](#g5c-collisions-2026-12-01) |
+| G5c | collisions: the shapes also bounce off each other, elastically (the exact physics from the pixels: 75% of colliding clips) | learned which way shapes turn (94% of after-collision frames, vs 3% for the bounce-only model) but not exactly: 3.3% of colliding clips within 2 px (walls-only 4.0%), **6.9% at twice the steps**; colliding triangles, never trained, follow in 44–50%; a held-out collision **angle** follows in 91% (the rule transfers); 2× size and 4× data no better than 2× steps | [G5c](#g5c-collisions-2026-12-01) |
 
 Lessons 29–39 break one piece each: the judge, guidance, the velocity, the latent's scale, a
 held-out phrasing, the contrastive targets, the side the padding goes on, the sign of the
@@ -1787,7 +1787,7 @@ every collide report now (backfilled into the earlier ones; it depends on the tr
 The lever not yet tried is data: G1's counting was fixed by eight times the pictures, not by size.
 The collide corpus is 48k clips, each seen ~40 times in 30k steps.
 
-### Four times the data (queued 2026-12-02)
+### Four times the data (2026-12-03)
 
 `flow-collide-shapes-192k` is `flow-collide-shapes` with a 192,000-clip corpus (same seed, so the
 first 48,000 clips are the same ones) and its latents, nothing else changed (a test pins it): the
@@ -1804,7 +1804,35 @@ python -m aksharallm.pictures bounce-report flow-collide-shapes-192k
 
 If the colliding clips move well past 7% within 2 px, the model had been memorising collisions
 rather than learning them; if not, the limit is the architecture's reading of contact geometry.
-Queued for the night window of 2026-12-03 (~3 h); its result goes here.
+
+**Measured (2026-12-03, night window; the report ran by hand in the morning, after the queue's
+attempt ran out of memory when an Ollama model reloaded between its card check and the launch):**
+30k steps in 2 h 54 min, val 0.129 (48k clips: 0.132).
+
+| clips within 2 px | 48k clips, 30k steps | **192k clips, 30k steps** | 48k clips, 60k steps |
+|---|---|---|---|
+| seen (900) | 30.3% | 31.3% (47 / 38, p 0.39) | 38.3% (vs 192k 79 / 16, p 3e-11) |
+| · colliding (547) | 3.3% | **2.7%** (8 / 11, p 0.65) | 6.9% (vs 192k 27 / 4, p 3e-5) |
+| · apart (353) | 72.2% | 75.6% | 87.0% |
+| held out: triangles colliding | 1.7% | 0.0% | 1.7% |
+| follows the collision (seen / triangles) | 94.4 / 43.8% | 96.0 / 38.0% | 97.8 / 50.2% |
+
+**Data bought nothing.** The model was not memorising collisions: four times the clips at the same
+steps changes no number past noise. So every lever that scales the same model and objective has
+now been tried (steps, size, data), and the best of them (twice the steps) keeps 6.9% of colliding
+clips within 2 px where the exact physics from the same pixels keeps 75%. What is left is how
+the problem is posed, not how much of it the model sees:
+
+* **draw one frame at a time**: the flow model draws all five predicted frames at once, so the
+  outgoing velocity after a contact must be inferred jointly with every later frame; a rollout
+  (frame k+1 from frames up to k) turns a collision into one step of local physics;
+* **predict the state, then draw it**: a head that regresses each shape's position and velocity
+  (the quantities the simulator uses) beside the picture, so the loss sees a pixel of error as
+  a pixel, where the latent's squared error barely does;
+* **sampling**: guidance 1 and 50 Euler steps for all of the above; how much of the miss is the
+  sampler's noise is unmeasured.
+
+![true clips above, drawn below: colliding clips, 192k clips](img/flow-collide-shapes-192k.png)
 
 ## Traps to keep
 
