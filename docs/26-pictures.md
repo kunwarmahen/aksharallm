@@ -1886,6 +1886,75 @@ job (`logs/queue/noise-1204.sh`, Fri 12-04 00:30). A three-clip CPU smoke of the
 the colliding frames' spread share at 39% with two draws: a hint that most of the miss is
 belief, not noise, to be settled by the full run.
 
+### A state head (built 2026-12-03)
+
+If the night run says the miss is mostly bias, sampling differently will not fix it; what the
+model learns has to change. The cheaper of the two remaining ideas is built, ready for the queue,
+as one key on `flow-collide-shapes`: `flow.state_weight: 1.0` (`configs/flow-collide-shapes-state.yaml`,
+a test pins that nothing else differs).
+
+A small head (`FlowModel.state_head`: LayerNorm, two linear layers) averages each frame's hidden
+states and reads out three slots of four numbers: a shape's centre and its velocity (the
+displacement since the previous frame), in units of 8 px about the picture's centre. The answer
+comes from the simulator (`bounce.clip_state`, all 48k clips replayed once in 53 s and cached as
+`state.npy` beside the latents). Its loss is added to the velocity loss **on the same forward
+pass**, at the same noisy input and time, so the transformer that draws is the one that has to
+carry the physics as numbers. At a small t the predicted frames are almost pure noise, so the head
+can only answer from the three given frames: it is asked to *compute* the collision, not to read
+it off a picture.
+
+```mermaid
+flowchart LR
+    X["3 given frames +<br/>5 noisy frames, time t"] --> T["transformer<br/>(shared)"]
+    T --> V["velocity head<br/>→ the drawing (unchanged)"]
+    T --> P["each frame's states,<br/>averaged"] --> H["state head:<br/>3 slots × (centre, velocity)"]
+    S["simulator<br/>clip_state"] --> L["state loss: best<br/>shape → slot assignment,<br/>one per clip"]
+    H --> L
+    V --> F["velocity loss"]
+    F & L --> Sum["loss = velocity + 1.0 × state"]
+```
+
+Shapes have no order, so `state_loss` tries all six assignments of true shapes to slots and keeps
+the cheapest, **one assignment for the whole clip** (a slot that could swap shapes at the collision
+would never have to know which way each went: lesson 41 breaks exactly that), and a clip of n
+shapes is read from the **first n slots** (an assignment that leaves a real slot matched to "no
+shape" is refused), so a reader knows which slots to believe.
+
+Three things keep the pair honest:
+
+* **val is still the velocity loss alone.** `evaluate` returns the flow term and logs the head's
+  as `val_state`; "best" is chosen on what the control's 0.132 measures.
+* **The drawing is unchanged by asking.** `sample(states=[…])` reads the head once, at the step
+  nearest t = 0.5 (where logit-normal training spent most of its times), on the model's own
+  half-drawn clip, and under guidance from the captioned half. A test asserts the drawing is
+  identical whether the head is read or not.
+* **The head is judged like a drawing.** `bounce-report` on a state-head model adds a
+  **state head** column: the first `count` slots, moved by the shape's centroid offset, against
+  the true clip's blob centres, every judged frame within 2 px. The truth fed in as the head's
+  reading scores 100% (positive control). `bounce-compare R R --b-head` pairs a model's drawings
+  against its own head.
+
+How to read the result, against the control's 3.3% of colliding clips within 2 px and the
+from-pixels 75%:
+
+| state head column | drawings | reading |
+|---|---|---|
+| high | still low | the model knows the physics and the drawing loses it: next, draw *from* the numbers (a rollout, or the state as a condition) |
+| high | up too | asking for the numbers was the fix |
+| low | low | the transformer does not learn the collision as posed; a frame-at-a-time rollout is the remaining change |
+
+```bash
+scripts/audio.sh flow-collide-shapes-state
+python -m aksharallm.pictures bounce-report flow-collide-shapes-state --device cuda
+python -m aksharallm.pictures bounce-compare <flow-collide-shapes report> <its report>
+python -m aksharallm.pictures bounce-compare <its report> <its report> --b-head
+```
+
+Cost: the head is 0.27M parameters on 39.3M and one more small matmul; a 21-step CPU smoke ran at
+the control's speed. The training line splits the loss (`loss 3.91 = flow 2.19 + 1 x state 1.71`
+at step 0), and val prints the head's error in pixels per number. Not yet trained; it is the run to
+queue once the bias/spread answer is in.
+
 ## Traps to keep
 
 1. **A score that borrows a name it does not earn.** There is no FID here: FID needs a
@@ -1936,6 +2005,7 @@ belief, not noise, to be settled by the full run.
 | 21 | [`pictures/adversarial.py`](../aksharallm/pictures/adversarial.py) → `PatchDiscriminator`, `d_loss`, `g_loss`, `adaptive_weight` · [`measure.py`](../aksharallm/pictures/measure.py) → `sharpness` · [`photos.py`](../aksharallm/pictures/photos.py) → `recon_report`, `through` | sharper photos: the discriminator beside the pixel loss, its late start and adaptive weight in `train_ae.py`, and the fine-detail measure that says whether it worked |
 | 22 | [`pictures/video.py`](../aksharallm/pictures/video.py) → `render_clip`, `motion_of`, `judge_clip`, `encode_video_latents` · [`flow.py`](../aksharallm/pictures/flow.py) → `FlowModel.forward` (5-D input, `frame_emb`) | G5: the clip corpus as descriptions and seeds, the judge on every frame plus the centre's motion, every frame to the latent, and the flow model over eight frames in one sequence |
 | 23 | [`pictures/bounce.py`](../aksharallm/pictures/bounce.py) → `trajectory`, `state_of`, `judge`, `baseline` · [`flow.py`](../aksharallm/pictures/flow.py) → `flow_loss`, `sample` (`context_frames`) | G5b: the physics and its one rule about the given frames, the judge against the simulator, the two baselines, and the given frames held clean, fixed and loss-free. G5c: `_collide_path` (sub-steps, the approach test, the impulse), `CONTACT`, `CLEAN`, `held_out`'s colliding triangles, the `walls only` guess, `follows`, and the collide-angle world (`VERTICAL_DEG`, `shape-v`, `collides_vertically`). Several draws: `pool` (the bias/spread identity), `several`, `draws_report` (`DRAW_SEED`) |
+| 24 | [`flow.py`](../aksharallm/pictures/flow.py) → `state_loss`, `FlowModel.state_head`, `flow_loss(state=)`, `sample(states=)` · [`bounce.py`](../aksharallm/pictures/bounce.py) → `clip_state`, `corpus_states`, `head_verdict` · [`train_flow.py`](../aksharallm/pictures/train_flow.py) → `state_batch`, `evaluate` | the state head: one shape-to-slot assignment per clip and the first n slots, the head's loss on the same forward pass, val kept to the velocity, the head read halfway along the path, and judged like a drawing |
 | 24 | [`portal/pictures.py`](../aksharallm/portal/pictures.py) · [`static/js/pictures.js`](../aksharallm/portal/static/js/pictures.js) | the Pictures tab: reports with the gallery inlined (paths re-checked to sit inside `logs/pictures/`), compare, inline Draw, jobs through `portal/jobs.py` |
 
 Tests: `tests/test_pictures.py`. They cover the reader on every count × colour × shape, the
@@ -2037,6 +2107,17 @@ and passes the draws to the job (refusing 17). Seven mutants red: the consensus 
 spread measured against the truth, draw 0 seeded off by one, best-of as all-of, the average not
 re-ordered onto the truth (it survived until draw 0 was not in the truth's order), the draws not
 passed to the job, the range check dropped.
+
+The state head adds seven (`tests/test_bounce.py`, 41): the run changes one key; a weight-0 model
+has no head and loads an earlier checkpoint strictly; the state loss ignores shape order, refuses
+a real shape read from an empty slot and refuses slots that swap shapes halfway; the simulated
+state is the physics (velocity the displacement, frame 1 taking frame 2's); the head's weighted
+loss is added, reaches the shared transformer, and validation ignores it; the truth as the head's
+reading passes, 3 px off in a judged frame fails and 9 px off in a given frame does not, and its
+verdicts pair against the drawings; the sampler reads the head halfway, from the captioned half
+under guidance, without changing the drawing. Twelve mutants red, two of them only after the tests
+were tightened: the empty-slot rule (its first test never built the case where a real slot matches
+"no shape") and the guidance half (the first test checked shapes, not which half was read).
 
 G4b adds `tests/test_clip.py` (13): the reader on every scene and on a wrong size and place,
 a corpus that never draws its held-out combinations, scene captions round-tripping while shapes

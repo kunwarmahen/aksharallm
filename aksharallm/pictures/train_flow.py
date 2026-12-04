@@ -130,14 +130,29 @@ def rows(ds, idx: list[int]) -> tuple[np.ndarray, list[str]]:
     return to_tensor(np.asarray(ds.images[idx])), [ds.manifest.captions[j] for j in idx]
 
 
+def state_batch(states, idx) -> tuple[torch.Tensor, torch.Tensor] | None:
+    """G5c: the simulator's state of clips `idx` as `flow_loss` takes it (`state_units`, mask),
+    or None when the run has no state head."""
+    if states is None:
+        return None
+    from .flow import state_units
+    idx = np.asarray(idx, dtype=np.int64)
+    return (state_units(torch.from_numpy(states[0][idx])), torch.from_numpy(states[1][idx]))
+
+
 @torch.no_grad()
-def evaluate(model, ds, device, batch_size, batches, amp) -> float:
+def evaluate(model, ds, device, batch_size, batches, amp, states=None,
+             out: dict | None = None) -> float:
     """Velocity MSE on the FIRST `batch_size * batches` val pictures, with noise and times
-    from a fixed seed: a moving target would let "best" record the kindest noise."""
+    from a fixed seed: a moving target would let "best" record the kindest noise.
+
+    G5c: the returned number is ALWAYS the velocity loss alone, so a run with a state head
+    is validated (and its "best" chosen) on exactly what its control is. With `states`, the
+    head's own val loss on the same forward passes goes to `out["state"]`."""
     was = model.training
     model.eval()
     gen = torch.Generator().manual_seed(1234)
-    total, n = 0.0, 0
+    total, n, st_total = 0.0, 0, 0.0
     for b in range(batches):
         idx = [ds.index[i % len(ds)] for i in range(b * batch_size, (b + 1) * batch_size)]
         x, caps = rows(ds, idx)
@@ -147,10 +162,15 @@ def evaluate(model, ds, device, batch_size, batches, amp) -> float:
             words = model.condition(caps if plain else phrased(caps, offset=b), device)
         else:
             words = torch.tensor([word_ids(c) for c in caps], device=device)
+        parts = {}
         with amp():
-            total += float(flow_loss(model, x1, words, gen))
+            flow_loss(model, x1, words, gen, state=state_batch(states, idx), parts=parts)
+        total += parts["flow"]
+        st_total += parts.get("state", 0.0)
         n += 1
     model.train(was)
+    if out is not None and states is not None:
+        out["state"] = st_total / max(n, 1)
     return total / max(n, 1)
 
 
@@ -210,6 +230,19 @@ def main(argv=None) -> int:
         from .flow import TextEncoder_for
         encoder = TextEncoder_for(fc, device)
         fc.text_dim = encoder.dim
+    states = None
+    if fc.state_weight > 0:
+        # G5c: the state head learns from the simulator, so it needs a clip corpus whose
+        # physics can be replayed (a bounce/collide world) and frames to predict
+        from .video import is_video_corpus as _is_clips
+        if not (fc.space == "latent" and _is_clips(cfg.data.corpus) and fc.context_frames):
+            raise SystemExit("flow.state_weight needs a bounce/collide clip corpus in latent "
+                             "space with context_frames > 0 (the state comes from its simulator)")
+        from .bounce import corpus_states
+        states = corpus_states(cfg.data.latents, cfg.data.corpus)
+        if states[0].shape[2] != fc.state_slots:
+            raise SystemExit(f"the simulated state has {states[0].shape[2]} slots, the head "
+                             f"{fc.state_slots}")
     model = FlowModel(fc).to(device)
     if encoder is not None:
         model.attach_text(encoder)
@@ -234,6 +267,10 @@ def main(argv=None) -> int:
     what = "clips" if fc.frames > 1 else "pictures"
     print(f"corpus     {len(train_ds):,} train / {len(val_ds):,} val {what} ({src})")
     print(f"device     {device}   (step 0 predicts zero velocity: loss ~ 1 + mean(x1^2))")
+    if states is not None:
+        print(f"state head every frame's centre + velocity of {fc.state_slots} slots, weight "
+              f"{fc.state_weight:g}; val stays the velocity loss alone (comparable with the "
+              "control), the head's own val is logged as val_state")
 
     opt = torch.optim.AdamW(model.parameters(), lr=cfg.optim.lr,
                             betas=(cfg.optim.beta1, cfg.optim.beta2),
@@ -371,8 +408,12 @@ def main(argv=None) -> int:
         for g in opt.param_groups:
             g["lr"] = lr
         x1, words = batch_of(train_ds, cfg.train.batch_size, fc.cfg_drop, drop_rng, model)
+        parts = {}
         with amp():
-            loss = flow_loss(model, x1.to(device), words.to(device))
+            loss = flow_loss(model, x1.to(device), words.to(device),
+                             state=state_batch(states, getattr(train_ds, "last_picks", [])
+                                               if states is not None else None),
+                             parts=parts)
         opt.zero_grad(set_to_none=True)
         loss.backward()
         grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.optim.grad_clip)
@@ -384,24 +425,36 @@ def main(argv=None) -> int:
                                     or step == cfg.train.max_steps - 1):
             dt = time.time() - t0
             n_steps = max(cfg.train.log_every, 1) if step > start_step else 1
+            extra = ({"flow": parts["flow"], "state": parts["state"]} if "state" in parts else {})
             logf.write(json.dumps({"step": step, "loss": lv, "ema": ema, "lr": lr,
                                    "grad_norm": float(grad_norm), "s_per_step": dt / n_steps,
-                                   "time": time.time(), "elapsed": time.time() - run_t0}) + "\n")
+                                   "time": time.time(), "elapsed": time.time() - run_t0,
+                                   **extra}) + "\n")
             logf.flush()
             tag = "  <- zero velocity" if step == start_step == 0 else ""
-            print(f"step {step:>6}  loss {lv:.4f} (ema {ema:.4f})  lr {lr:.2e}  "
+            split = (f" = flow {parts['flow']:.4f} + {fc.state_weight:g} x state "
+                     f"{parts['state']:.4f}" if extra else "")
+            print(f"step {step:>6}  loss {lv:.4f}{split} (ema {ema:.4f})  lr {lr:.2e}  "
                   f"gnorm {float(grad_norm):.2f}  {dt / n_steps:.3f}s/step{tag}")
             t0 = time.time()
 
         if cfg.train.eval_every and step > start_step and step % cfg.train.eval_every == 0:
-            val = evaluate(model, val_ds, device, cfg.train.batch_size, cfg.train.eval_batches, amp)
+            vs = {}
+            val = evaluate(model, val_ds, device, cfg.train.batch_size, cfg.train.eval_batches,
+                           amp, states, vs)
             improved = val < best
             if improved:
                 best = val
                 save(out_dir / "ckpt_best.pt", step)
-            logf.write(json.dumps({"step": step, "time": time.time(), "val_loss": val}) + "\n")
+            logf.write(json.dumps({"step": step, "time": time.time(), "val_loss": val,
+                                   **({"val_state": vs["state"]} if vs else {})}) + "\n")
             logf.flush()
-            print(f"           val {val:.4f}{'  *best*' if improved else ''}")
+            st_txt = ""
+            if vs:     # in pixels: the root of the mean squared error, times the scale
+                from .flow import STATE_SCALE
+                st_txt = (f"  state {vs['state']:.4f} (~{(vs['state'] ** 0.5) * STATE_SCALE:.2f} px "
+                          "per number)")
+            print(f"           val {val:.4f}{'  *best*' if improved else ''}{st_txt}")
             t0 = time.time()
 
         if cfg.train.sample_every and step > start_step and step % cfg.train.sample_every == 0:

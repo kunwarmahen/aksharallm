@@ -525,14 +525,72 @@ def collides_from(item: dict, start: int) -> bool:
     return collides(path_of(item["fact"], item["seed"])[1], start)
 
 
+# ---- the state head (G5c): what the model believes, read out as numbers ---------------------
+
+def clip_state(fact: dict, seed: int, slots: int = MAX_COUNT) -> tuple[np.ndarray, np.ndarray]:
+    """`(FRAMES, slots, 4)` float32: every shape's nominal centre (row, col) and velocity in
+    each frame, and `(slots,)` bool: which slots hold a shape (the first `count`). Velocity is
+    the displacement since the previous frame (frame 1 takes frame 2's), so it is what the
+    pictures can show, collisions and wall bounces included. Pixels; `flow.state_units` turns
+    it into what the head regresses."""
+    path, _ = path_of(fact, seed)                                   # (F, n, 2)
+    vel = np.diff(path, axis=0)
+    vel = np.concatenate([vel[:1], vel], 0)
+    out = np.zeros((FRAMES, slots, 4), dtype=np.float32)
+    n = path.shape[1]
+    out[:, :n, :2], out[:, :n, 2:] = path, vel
+    return out, np.arange(slots) < n
+
+
+def corpus_states(latents: str | Path, corpus: str | Path | None = None,
+                  progress=print) -> tuple[np.ndarray, np.ndarray]:
+    """Every clip's `clip_state`, `(N, FRAMES, S, 4)` and `(N, S)`, cached as
+    `<latents>/state.npy` + `state_mask.npy` (simulated once: about a minute for 48k clips).
+    The corpus is the one the latents were encoded from unless given."""
+    import json
+    d = Path(latents)
+    f, fm = d / "state.npy", d / "state_mask.npy"
+    corpus = corpus or json.loads((d / "meta.json").read_text())["corpus"]
+    man = VideoManifest.load(Path(corpus) / "manifest.json")
+    if f.is_file() and fm.is_file():
+        st, mk = np.load(f), np.load(fm)
+        if len(st) == man.n_images:
+            return st, mk
+    t0 = time.time()
+    pairs = [clip_state(fa, se) for fa, se in zip(man.facts, man.seeds)]
+    st = np.stack([a for a, _ in pairs])
+    mk = np.stack([b for _, b in pairs])
+    np.save(f, st)
+    np.save(fm, mk)
+    if progress:
+        progress(f"simulated the state of {len(st):,} clips in {time.time() - t0:.0f}s -> {f}")
+    return st, mk
+
+
+def head_verdict(state: np.ndarray, true_clip: np.ndarray, item: dict, start: int) -> tuple[bool, float | None]:
+    """The head's reading of one clip (`(FRAMES, S, 4)` pixels) judged exactly as a drawing
+    is: its first `count` slots, moved by the shape's centroid offset (a triangle's blob centre
+    is not its nominal centre), against the TRUE clip's blob centres, best pairing per frame,
+    every judged frame within TOL. Returns (verdict, worst error)."""
+    n = item["fact"]["count"]
+    off = centroid_offset(item["fact"]["shape"])
+    errs = [position_error(state[t, :n, :2] + off, centres(true_clip[t]))
+            for t in range(start, FRAMES)]
+    worst = max(errs)
+    return worst <= TOL, (worst if np.isfinite(worst) else None)
+
+
 def score(items: list[dict], drawn: np.ndarray | None, true: np.ndarray, given: int = CONTEXT,
-          start: int | None = None, rows: list[dict] | None = None) -> dict:
+          start: int | None = None, rows: list[dict] | None = None,
+          heads: np.ndarray | None = None) -> dict:
     """Shares over each group, the seen clips split by whether they bounce in the judged
     frames, both baselines on the same clips, and the per-clip string that pairs reports.
     `given`: frames the model was shown; `start`: first judged frame (>= given), so a model
     shown two frames can be judged on the same frames as one shown three. `rows`: verdicts
     already made (the consensus of several draws, which is positions rather than a picture);
-    then `drawn` may be None and `follows` is left out."""
+    then `drawn` may be None and `follows` is left out. `heads`: a state-head model's own
+    reading of every clip (`(N, FRAMES, S, 4)` pixels), judged as one more column, "state
+    head", beside the baselines: the numbers the model believes, without drawing them."""
     start = given if start is None else start
     if start < given:
         raise ValueError(f"cannot judge frame {start + 1}: the model was given it")
@@ -543,6 +601,10 @@ def score(items: list[dict], drawn: np.ndarray | None, true: np.ndarray, given: 
     base = {k: [baseline(it["fact"], it["seed"], k, given, start) for it in items] for k in kinds}
     if collides_world(world):     # G5c: the exact physics, started from what the pixels show
         base["from pixels"] = [from_pixels(t, it, given, start) for t, it in zip(true, items)]
+    head = None
+    if heads is not None:         # G5c: the model's state head, judged like a drawing
+        head = [head_verdict(h, t, it, start) for h, t, it in zip(heads, true, items)]
+        base["state head"] = [v for v, _ in head]
     bounced = [bounces_from(it, start) for it in items]
     met = [collides_from(it, start) for it in items]
 
@@ -583,6 +645,9 @@ def score(items: list[dict], drawn: np.ndarray | None, true: np.ndarray, given: 
            # each clip's worst distance from the physics (None: a shape missing or extra)
            "worst": [None if r["error"] is None else round(r["error"], 2) for r in rows],
            "world": world}
+    if head is not None:          # pairs the head with the drawings (and two heads) clip by clip
+        out["head_correct"] = "".join("1" if v else "0" for v, _ in head)
+        out["head_worst"] = [None if e is None else round(e, 2) for _, e in head]
     if collides_world(world):
         out["seen_colliding"] = share(lambda it: it["group"] == "seen" and it["meets"])
         out["seen_apart"] = share(lambda it: it["group"] == "seen" and not it["meets"])
@@ -606,8 +671,9 @@ def context_latents(coder, clips: np.ndarray, fc, device="cpu") -> torch.Tensor:
 
 def draw_from(model, tokenizer, items: list[dict], *, guidance: float = 1.0, seed: int = 0,
               steps: int | None = None, device: str = "cpu", batch: int = 32,
-              phrasing: str = "canonical") -> tuple[np.ndarray, np.ndarray]:
-    """Each item's true clip, and the model's: its first frames given, the rest drawn."""
+              phrasing: str = "canonical", states: list | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """Each item's true clip, and the model's: its first frames given, the rest drawn. With
+    `states` (a state-head model), the head's reading of every clip is appended to it."""
     from .flow import draw
     true = np.stack([render_bounce(it["fact"], it["seed"]) for it in items])
     out = []
@@ -615,7 +681,7 @@ def draw_from(model, tokenizer, items: list[dict], *, guidance: float = 1.0, see
         ctx = context_latents(tokenizer, true[i:i + batch], model.fc, device)
         out.append(draw(model, [phrase(it["fact"], phrasing) for it in items[i:i + batch]],
                         guidance=guidance, steps=steps, seed=seed + i, device=device,
-                        tokenizer=tokenizer, batch=batch, context=ctx))
+                        tokenizer=tokenizer, batch=batch, context=ctx, states=states))
     return true, np.concatenate(out)
 
 
@@ -629,9 +695,11 @@ def report(model, tokenizer, *, n_seen: int = 900, n_each: int = 120, guidance: 
     start = given if judge_from is None else judge_from
     items = test_set(n_seen, n_each, world=world)
     t0 = time.time()
+    states = [] if getattr(model, "state_head", None) is not None else None
     true, drawn = draw_from(model, tokenizer, items, guidance=guidance, seed=seed, steps=steps,
-                            device=device, batch=batch)
-    r = score(items, drawn, true, given, start)
+                            device=device, batch=batch, states=states)
+    heads = torch.cat(states).numpy() if states else None
+    r = score(items, drawn, true, given, start, heads=heads)
     r.update({"items": items, "guidance": guidance, "steps": steps, "seed": seed,
               "tol": TOL, "context": given, "judged_from": start,
               "seconds": round(time.time() - t0, 1)})
@@ -790,9 +858,15 @@ def gallery(true: np.ndarray, drawn: np.ndarray, rep: dict, stem: Path) -> list[
     return [f"{stem.name}-pairs.png", f"{stem.name}-drawn.gif"]
 
 
-def compare(a: dict, b: dict) -> dict:
-    """Two bounce reports paired clip by clip (same test set and seed)."""
+def compare(a: dict, b: dict, a_head: bool = False, b_head: bool = False) -> dict:
+    """Two bounce reports paired clip by clip (same test set and seed). `a_head` / `b_head`:
+    pair that report's STATE HEAD verdicts instead of its drawings, so a model's drawings can
+    be set against its own numbers (pass the same report twice) or against another's."""
     from ..eval.versus import sign_test
+    for r, on, name in ((a, a_head, "a"), (b, b_head, "b")):
+        if on and "head_correct" not in r:
+            raise ValueError(f"report {name} has no state head (only a flow.state_weight model's does)")
+    ka, kb = ("head_correct" if a_head else "correct"), ("head_correct" if b_head else "correct")
     if a["items"] != b["items"] or a.get("seed") != b.get("seed"):
         raise ValueError("the reports drew different clips or seeds; they cannot be paired")
     fa, fb = (r.get("judged_from", r.get("context", CONTEXT)) for r in (a, b))
@@ -809,7 +883,7 @@ def compare(a: dict, b: dict) -> dict:
     groups |= {g: (lambda it, g=g: it["group"] == g) for g in groups_in(a["items"])}
     for name, sel in groups.items():
         idx = [i for i, it in enumerate(a["items"]) if sel(it | {"_i": i})]
-        ca, cb = [a["correct"][i] for i in idx], [b["correct"][i] for i in idx]
+        ca, cb = [a[ka][i] for i in idx], [b[kb][i] for i in idx]
         b_only = sum(u == "0" and v == "1" for u, v in zip(ca, cb))
         a_only = sum(u == "1" and v == "0" for u, v in zip(ca, cb))
         out[name] = {"n": len(idx), "a": ca.count("1") / len(idx), "b": cb.count("1") / len(idx),

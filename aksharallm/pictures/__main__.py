@@ -722,15 +722,18 @@ def _print_bounce(rep: dict) -> None:
         rows = [("seen", rep["seen"]), ("  colliding", rep.get("seen_colliding")),
                 ("  apart", rep.get("seen_apart"))]
     rows += [(f"held out: {k}", v) for k, v in rep["held_out"].items()]
+    head = any(g and "state head" in g for _, g in rows)
     if walls:
-        print("                         n     all   looks  within  median  | straight on  frozen  walls only  from pixels")
+        print("                         n     all   looks  within  median  | straight on  frozen  walls only  from pixels"
+              + ("  state head" if head else ""))
     for label, g in rows:
         if g:
             med = "    –" if g["median_error"] is None else f"{g['median_error']:5.2f}"
             print(f"  {label:<23}{g['n']:>4} {g['all'] * 100:6.1f}% {g['looks'] * 100:6.1f}% "
                   f"{g['where'] * 100:6.1f}%  {med}px |   {g['straight on'] * 100:6.1f}%  "
                   f"{g['frozen'] * 100:5.1f}%" + (f"   {g['walls only'] * 100:6.1f}%" if walls else "")
-                  + (f"      {g['from pixels'] * 100:6.1f}%" if walls and "from pixels" in g else ""))
+                  + (f"      {g['from pixels'] * 100:6.1f}%" if walls and "from pixels" in g else "")
+                  + (f"     {g['state head'] * 100:6.1f}%" if "state head" in g else ""))
     for label, g in rows:
         if g and g.get("error_by_frame"):
             print(f"  median px from the physics, frame {rep.get('judged_from', 2) + 1} -> 8, {label.strip():<20}" + " ".join(
@@ -746,6 +749,9 @@ def _print_bounce(rep: dict) -> None:
                       f"of {g['follow_frames']} frames")
         print("  (follows = after a collision, drawn shapes closer to the physics than to passing "
               f"through each other, in frames where the two differ by >= 3 px)")
+    if head:
+        print("  (state head = the model's own head, read at the middle of its drawing path: every "
+              f"shape's centre within {rep['tol']:g} px in every judged frame, nothing drawn)")
     print(f"  (all = right count/colour/shape in all {8 - rep.get('judged_from', 2)} judged frames AND every "
           f"shape within {rep['tol']:g} px of the physics)")
 
@@ -854,11 +860,16 @@ def _print_noise(rep: dict) -> None:
 def cmd_bounce_compare(args) -> int:
     from .bounce import compare
     a, b = (json.loads(Path(f).read_text()) for f in (args.a, args.b))
-    for part, r in compare(a, b).items():
+    try:
+        res = compare(a, b, a_head=args.a_head, b_head=args.b_head)
+    except ValueError as e:
+        raise SystemExit(str(e))
+    for part, r in res.items():
         p = "–" if r["p"] is None else f"{r['p']:.3g}"
         print(f"{part:<20} n {r['n']:>4}   a {r['a'] * 100:5.1f}%   b {r['b'] * 100:5.1f}%   "
               f"b only {r['b_only']:>3}   a only {r['a_only']:>3}   p {p}")
-    print(f"\na = {args.a}\nb = {args.b}")
+    print(f"\na = {args.a}{'  (its state head)' if args.a_head else ''}\n"
+          f"b = {args.b}{'  (its state head)' if args.b_head else ''}")
     return 0
 
 
@@ -1129,6 +1140,10 @@ def main(argv=None) -> int:
     s = sub.add_parser("bounce-compare", help="G5b: two bounce reports, paired clip by clip")
     s.add_argument("a")
     s.add_argument("b")
+    s.add_argument("--a-head", action="store_true",
+                   help="G5c: pair a's state head verdicts instead of its drawings")
+    s.add_argument("--b-head", action="store_true",
+                   help="G5c: pair b's state head verdicts instead of its drawings")
     s.set_defaults(fn=cmd_bounce_compare)
     args = ap.parse_args(argv)
     return args.fn(args)

@@ -550,3 +550,157 @@ def test_the_portal_labels_a_consensus_report_and_passes_the_draws_on(tmp_path, 
     assert "--draws" not in seen[-1]
     with pytest.raises(JobError, match="draws"):
         p.start({"kind": "bounce-report", "checkpoint": rel, "draws": 17})
+
+
+# ---- G5c: the state head ------------------------------------------------------------------
+
+def _tiny_flow(weight: float = 1.0):
+    from aksharallm.pictures.flow import FlowConfig, FlowModel
+    torch.manual_seed(0)
+    fc = FlowConfig(space="latent", image_size=4, channels=2, patch=1, frames=FRAMES,
+                    context_frames=3, d_model=32, n_layers=1, n_heads=2, state_weight=weight)
+    return FlowModel(fc)
+
+
+def test_the_state_head_run_changes_one_key():
+    from aksharallm.config import config_to_dict
+    from aksharallm.pictures.train_flow import load_flow_config
+
+    def flat(name):
+        d = config_to_dict(load_flow_config(f"configs/{name}.yaml"))
+        d.pop("name")
+        d["train"].pop("out_dir")
+        return {f"{k}.{kk}": v for k, sub in d.items() for kk, v in sub.items()}
+    a, s = flat("flow-collide-shapes"), flat("flow-collide-shapes-state")
+    assert {k for k in a if a[k] != s[k]} == {"flow.state_weight"}
+    assert a["flow.state_weight"] == 0 < s["flow.state_weight"]
+
+
+def test_a_model_without_the_weight_has_no_head_and_loads_as_before():
+    plain, head = _tiny_flow(0.0), _tiny_flow(1.0)
+    assert plain.state_head is None and not any(k.startswith("state_head") for k in plain.state_dict())
+    assert any(k.startswith("state_head") for k in head.state_dict())
+    # an earlier checkpoint (no head keys) loads strictly into a weight-0 model
+    plain.load_state_dict({k: v for k, v in head.state_dict().items()
+                           if not k.startswith("state_head")})
+    x = torch.randn(2, FRAMES, 2, 4, 4)
+    with pytest.raises(ValueError, match="no state head"):
+        plain(x, torch.rand(2), torch.zeros(2, 3, dtype=torch.long), want_state=True)
+    v, st = head(x, torch.rand(2), torch.zeros(2, 3, dtype=torch.long), want_state=True)
+    assert v.shape == x.shape and st.shape == (2, FRAMES, 3, 4)
+
+
+def test_the_state_loss_ignores_shape_order_and_reads_the_first_n_slots():
+    from aksharallm.pictures.flow import state_loss
+    g = torch.Generator().manual_seed(0)
+    true = torch.randn(1, FRAMES, 3, 4, generator=g)
+    two = torch.tensor([[True, True, False]])
+    junk = torch.randn(1, FRAMES, 4, generator=g) * 5
+    # the two shapes in the other order, the empty slot anything: a perfect reading
+    pred = torch.stack([true[:, :, 1], true[:, :, 0], junk], 2)
+    assert float(state_loss(pred, true, two)) < 1e-10
+    # a real shape read from the EMPTY slot is not allowed (a reader takes the first n): with
+    # the empty slot's true value zero, as the data has it, matching slot 1 to "no shape" and
+    # slot 2 to the second shape would otherwise cost nothing
+    true[:, :, 2] = 0.0
+    pred = torch.stack([true[:, :, 0], torch.zeros_like(junk), true[:, :, 1]], 2)
+    assert float(state_loss(pred, true, two)) > 0.1
+    # one assignment for the whole clip: slots that swap shapes halfway are wrong
+    pred = true.clone()
+    pred[:, 4:, 0], pred[:, 4:, 1] = true[:, 4:, 1], true[:, 4:, 0]
+    assert float(state_loss(pred, true, two)) > 0.1
+
+
+def test_the_simulated_state_is_the_physics():
+    items = B.test_set(n_seen=6, n_each=2, world="collide")
+    for it in items:
+        st, mask = B.clip_state(it["fact"], it["seed"])
+        path, _ = B.path_of(it["fact"], it["seed"])
+        n = it["fact"]["count"]
+        assert mask.tolist() == [i < n for i in range(3)]
+        assert np.allclose(st[:, :n, :2], path, atol=1e-4)
+        assert np.allclose(st[1:, :n, 2:], path[1:] - path[:-1], atol=1e-4)
+        assert np.allclose(st[0, :n, 2:], path[1] - path[0], atol=1e-4)
+        assert not st[:, n:].any()
+
+
+def test_the_head_adds_its_weighted_loss_and_validation_ignores_it():
+    from aksharallm.pictures.flow import flow_loss, state_loss, state_units
+    from aksharallm.pictures.train_flow import evaluate
+    model = _tiny_flow(0.5)
+    model.fc.state_weight = 0.5
+    x1 = torch.randn(4, FRAMES, 2, 4, 4)
+    words = torch.zeros(4, 3, dtype=torch.long)
+    true = state_units(torch.rand(4, FRAMES, 3, 4) * 40 + 10)
+    mask = torch.tensor([[1, 1, 0], [1, 1, 1]] * 2, dtype=torch.bool)
+    parts = {}
+    loss = flow_loss(model, x1, words, torch.Generator().manual_seed(1), state=(true, mask), parts=parts)
+    assert abs(float(loss.detach()) - (parts["flow"] + 0.5 * parts["state"])) < 1e-5
+    # the head's loss alone reaches the shared transformer: that is the whole point
+    _, st = model(x1, torch.rand(4), words, want_state=True)
+    state_loss(st, true, mask).backward()
+    assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in model.lm.parameters())
+
+    class Clips:       # just enough of VideoLatentDataset for evaluate
+        index = list(range(8))
+        manifest = type("M", (), {"kind": "videos"})()
+
+        def __len__(self):
+            return 8
+
+        def rows(self, idx):
+            g = np.random.default_rng(int(idx[0]))
+            return g.standard_normal((len(idx), FRAMES, 2, 4, 4)).astype(np.float32), ["two red circles"] * len(idx)
+    states = (np.random.default_rng(0).uniform(10, 50, (8, FRAMES, 3, 4)).astype(np.float32),
+              np.ones((8, 3), dtype=bool))
+    out = {}
+    with_head = evaluate(model, Clips(), "cpu", 4, 2, lambda: torch.autocast("cpu", enabled=False), states, out)
+    without = evaluate(model, Clips(), "cpu", 4, 2, lambda: torch.autocast("cpu", enabled=False))
+    assert with_head == without and out["state"] > 0     # val is the velocity loss alone
+
+
+def test_the_head_is_judged_like_a_drawing():
+    items = B.test_set(n_seen=8, n_each=4, world="collide")
+    true = np.stack([B.render_bounce(it["fact"], it["seed"]) for it in items])
+    heads = np.stack([B.clip_state(it["fact"], it["seed"])[0] for it in items])
+    r = B.score(items, true, true, 3, heads=heads)
+    assert r["head_correct"] == "1" * len(items)          # the physics itself passes, triangles too
+    assert any(it["fact"]["shape"] == "triangle" for it in items)
+    moved = heads.copy()
+    moved[0, 6, 0, :2] += 3.0                              # 3 px off in a judged frame
+    moved[1, 1, 0, :2] += 9.0                              # a GIVEN frame is never judged
+    r = B.score(items, true, true, 3, heads=moved)
+    assert r["head_correct"][:2] == "01"
+    assert r["head_worst"][0] > B.TOL
+    # its verdicts pair against the drawings of the same report, or refuse when there is no head
+    rep = r | {"items": items, "seed": 0, "judged_from": 3}
+    c = B.compare(rep, rep, b_head=True)
+    assert c["seen"]["a_only"] == 1 and c["seen"]["b_only"] == 0
+    with pytest.raises(ValueError, match="no state head"):
+        B.compare({k: v for k, v in rep.items() if k != "head_correct"}, rep, a_head=True)
+
+
+def test_the_sampler_reads_the_head_halfway_without_changing_the_drawing(monkeypatch):
+    from aksharallm.pictures import flow as F
+    model = _tiny_flow(1.0).eval()
+    ctx = torch.randn(3, 3, 2, 4, 4)
+    caps = ["two red circles"] * 3
+    plain = F.sample(model, caps, steps=4, seed=5, context=ctx)
+    asked_at, expect, real = [], [], model.forward
+
+    def spy(x, t, w, want_state=False):
+        if want_state:
+            asked_at.append(float(t[0]))
+            # under guidance the batch is [captioned, empty caption]: the reading must be the
+            # captioned half's
+            expect.append(F.state_pixels(real(x[:3], t[:3], w[:3], True)[1].float()))
+        return real(x, t, w, want_state)
+    monkeypatch.setattr(model, "forward", spy)
+    for guidance in (1.0, 2.0):
+        states = []
+        x = F.sample(model, caps, steps=4, seed=5, context=ctx, states=states, guidance=guidance)
+        assert len(states) == 1 and states[0].shape == (3, FRAMES, 3, 4)
+        assert torch.allclose(states[0], expect[-1], atol=1e-4)
+        if guidance == 1.0:
+            assert torch.equal(x, plain)
+    assert asked_at == [0.5, 0.5]

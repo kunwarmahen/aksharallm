@@ -314,15 +314,16 @@ async function showBounceReport(name) {
   const walls = !!r.world && r.world !== 'bounce';      // G5c: split by whether two shapes meet; a third baseline
   const rows = [...(walls ? COLLIDE_ROWS : BOUNCE_ROWS).map(([l, k]) => [l, r[k]]),
     ...Object.entries(r.held_out || {}).map(([k, v]) => [`held out: ${k}`, v])];
+  const headCol = rows.some(([, g]) => g && g['state head'] != null);   // G5c: a state-head model
   $('#pc-bounce-table').innerHTML = '<thead><tr><th></th><th>clips</th><th>all</th><th>looks right</th>'
-    + `<th>within ${r.tol} px</th><th>median error</th><th>error, frame ${(r.judged_from ?? r.context) + 1} → 8</th><th>all, within 1 / 2 / 3 / 4 px</th><th>straight on</th><th>frozen</th>${walls ? '<th>walls only</th><th title="the exact simulator started from the shapes read off the given frames: what the pixels allow">from pixels</th><th title="after a collision, drawn shapes closer to the physics than to passing through each other">follows the collision</th>' : ''}</tr></thead><tbody>`
+    + `<th>within ${r.tol} px</th><th>median error</th><th>error, frame ${(r.judged_from ?? r.context) + 1} → 8</th><th>all, within 1 / 2 / 3 / 4 px</th><th>straight on</th><th>frozen</th>${walls ? '<th>walls only</th><th title="the exact simulator started from the shapes read off the given frames: what the pixels allow">from pixels</th><th title="after a collision, drawn shapes closer to the physics than to passing through each other">follows the collision</th>' : ''}${headCol ? '<th title="the model\'s own state head, read halfway along its drawing path: every shape within the tolerance, nothing drawn">state head</th>' : ''}</tr></thead><tbody>`
     + rows.filter(([, g]) => g).map(([label, g]) => `<tr><td>${escHtml(label)}</td><td>${fmt.int(g.n)}</td>`
       + `<td>${pct(g.all)}</td><td>${pct(g.looks)}</td><td>${pct(g.where)}</td>`
       + `<td>${g.median_error == null ? '–' : fmt.num(g.median_error, 2) + ' px'}</td>`
       + `<td>${(g.error_by_frame || []).length ? (g.error_by_frame.map((e) => (e == null ? '–' : fmt.num(e, 1)))).filter((_, i, a) => i === 0 || i === a.length - 1).join(' → ') + ' px' : '–'}</td>`
       + `<td>${g.all_at ? Object.values(g.all_at).map(pct).join(' / ') : '–'}</td>`
       + `<td>${pct(g['straight on'])}</td><td>${pct(g.frozen)}</td>`
-      + (walls ? `<td>${pct(g['walls only'])}</td><td>${g['from pixels'] == null ? '–' : pct(g['from pixels'])}</td><td>${g.follows == null ? '–' : pct(g.follows) + ` <span class="muted">(${fmt.int(g.follow_frames)} frames)</span>`}</td>` : '') + '</tr>').join('') + '</tbody>';
+      + (walls ? `<td>${pct(g['walls only'])}</td><td>${g['from pixels'] == null ? '–' : pct(g['from pixels'])}</td><td>${g.follows == null ? '–' : pct(g.follows) + ` <span class="muted">(${fmt.int(g.follow_frames)} frames)</span>`}</td>` : '') + (headCol ? `<td>${g['state head'] == null ? '–' : pct(g['state head'])}</td>` : '') + '</tr>').join('') + '</tbody>';
   $('#pc-bounce-note').innerHTML = `${walls ? 'collide world (shapes bounce off each other too): ' : ''}`
     + `step ${fmt.int(r.step)}, the first ${r.context} frames given, `
     + `judged from frame ${(r.judged_from ?? r.context) + 1}, `

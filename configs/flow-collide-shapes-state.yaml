@@ -1,0 +1,64 @@
+# G5c, a state head (docs/26 § "A state head"): flow-collide-shapes with ONE key changed,
+# flow.state_weight 1.0 (a test pins it). A small head reads every frame's hidden states and
+# regresses each shape's centre and velocity there, on the same forward pass as the velocity, so
+# the shared transformer is asked to carry the physics as numbers rather than only as pixels.
+# The picture is still drawn by the flow; val stays the velocity loss alone, so it compares with
+# the control's 0.132. Why this, not a rollout: --draws 8 on the control (logs/queue/noise-1204)
+# says whether the miss is the model's belief (bias) or the sampler (spread); the bounce-report
+# of this run also judges the head's OWN reading, read halfway along the drawing path, as a
+# "state head" column beside the drawings and the from-pixels ceiling (75%).
+#
+#   scripts/audio.sh flow-collide-shapes-state      # same latents, state simulated once (~1 min)
+#   python -m aksharallm.pictures bounce-report flow-collide-shapes-state --device cuda
+#   python -m aksharallm.pictures bounce-compare <flow-collide-shapes report> <this report>
+name: flow-collide-shapes-state
+
+flow:
+  space: latent
+  image_size: 8           # set from the latents (8 frames x 8 channels x 8x8)
+  channels: 8
+  frames: 8
+  context_frames: 3       # frames 1-3 given (the real ones); 4-8 predicted
+  patch: 1                # one token per latent cell: 8 x 64 = 512 tokens
+  d_model: 512
+  n_layers: 12
+  n_heads: 8
+  dropout: 0.0
+  cfg_drop: 0.1
+  sample_steps: 50
+  tokenizer: checkpoints/ae-shapes/ckpt_best.pt       # wrote the latents, decodes every frame
+  score_tokenizer: null
+  books: 2
+  text: checkpoints/tiny/ckpt_best.pt
+  text_tokenizer: data/tinystories/tokenizer.json
+  text_len: 12
+  state_weight: 1.0       # THE change: the state head (centre + velocity of every shape, every frame)
+
+data:
+  corpus: data/vision/collide48k
+  latents: data/pictures/latents-ae-shapes-collide48k
+  codes: none
+
+optim:
+  lr: 3.0e-4
+  min_lr_ratio: 0.1
+  warmup_steps: 1000
+  weight_decay: 0.0
+  beta1: 0.9
+  beta2: 0.99
+  grad_clip: 1.0
+  schedule: cosine
+
+train:
+  out_dir: checkpoints/flow-collide-shapes-state
+  batch_size: 64
+  max_steps: 30000
+  eval_every: 1000
+  eval_batches: 8
+  sample_every: 5000
+  sample_k: 2
+  sample_guidance: 1.0
+  ckpt_every: 2000
+  log_every: 50
+  seed: 1337
+  resume: auto
