@@ -74,3 +74,5 @@ The head reached 0.65 px on validation and scored 0.3% in the report, because it
 *read* the shapes off the half-noised predicted frames (85% right at t = 0.5, 2% at t = 0, where
 those frames are pure noise) instead of predicting them. A loss that can be met by reading the
 answer from the input will be met that way. See [doc 26](docs/26-pictures.md) § A state head.
+The second try (`flow-collide-shapes-state0`) trains the head only on the quarter of each batch
+whose predicted frames are pure noise, and reads it at the sampler's first step.

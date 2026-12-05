@@ -152,6 +152,7 @@ def evaluate(model, ds, device, batch_size, batches, amp, states=None,
     was = model.training
     model.eval()
     gen = torch.Generator().manual_seed(1234)
+    gen_s = torch.Generator().manual_seed(4321)
     total, n, st_total = 0.0, 0, 0.0
     for b in range(batches):
         idx = [ds.index[i % len(ds)] for i in range(b * batch_size, (b + 1) * batch_size)]
@@ -164,8 +165,12 @@ def evaluate(model, ds, device, batch_size, batches, amp, states=None,
             words = torch.tensor([word_ids(c) for c in caps], device=device)
         parts = {}
         with amp():
-            flow_loss(model, x1, words, gen, state=state_batch(states, idx), parts=parts)
-        total += parts["flow"]
+            # the velocity alone, on exactly the noise and times the control sees; the head's
+            # own loss on a separate pass with its own noise (a state_t0 model moves rows to t = 0)
+            flow_loss(model, x1, words, gen, parts=parts)
+            total += parts["flow"]
+            if states is not None:
+                flow_loss(model, x1, words, gen_s, state=state_batch(states, idx), parts=parts)
         st_total += parts.get("state", 0.0)
         n += 1
     model.train(was)
@@ -231,6 +236,9 @@ def main(argv=None) -> int:
         encoder = TextEncoder_for(fc, device)
         fc.text_dim = encoder.dim
     states = None
+    if fc.state_t0 > 0 and fc.state_weight <= 0:
+        raise SystemExit("flow.state_t0 moves rows to t = 0 for the state head: it needs "
+                         "flow.state_weight > 0")
     if fc.state_weight > 0:
         # G5c: the state head learns from the simulator, so it needs a clip corpus whose
         # physics can be replayed (a bounce/collide world) and frames to predict
@@ -269,7 +277,9 @@ def main(argv=None) -> int:
     print(f"device     {device}   (step 0 predicts zero velocity: loss ~ 1 + mean(x1^2))")
     if states is not None:
         print(f"state head every frame's centre + velocity of {fc.state_slots} slots, weight "
-              f"{fc.state_weight:g}; val stays the velocity loss alone (comparable with the "
+              f"{fc.state_weight:g}"
+              + (f", on the {fc.state_t0:.0%} of each batch given at t = 0 (pure-noise future)"
+                 if fc.state_t0 > 0 else "") + "; val stays the velocity loss alone (comparable with the "
               "control), the head's own val is logged as val_state")
 
     opt = torch.optim.AdamW(model.parameters(), lr=cfg.optim.lr,

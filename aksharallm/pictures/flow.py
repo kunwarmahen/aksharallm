@@ -117,6 +117,12 @@ class FlowConfig:
     state_weight: float = 0.0
     #: how many shape slots the head has (the most shapes a clip holds)
     state_slots: int = 3
+    #: G5c, second try: the share of each batch whose predicted frames are given at t = 0 (pure
+    #: noise, nothing of the answer in them) and the ONLY rows the state loss is computed on; the
+    #: sampler then reads the head at its first step, where the same holds. 0 = the first design
+    #: (every row, any t, read halfway), which learned to read the half-noised frames instead of
+    #: predicting them (docs/26 § A state head).
+    state_t0: float = 0.0
 
     @property
     def grid(self) -> int:
@@ -318,16 +324,25 @@ def flow_loss(model: FlowModel, x1: torch.Tensor, words: torch.Tensor,
     G5c: with `state` = `(true, mask)` (the simulator's state in `state_units`, `(B, T, S, 4)`,
     and which slots hold a shape) and a model with a state head, the head's `state_loss` on the
     SAME forward pass is added, times `state_weight`. `parts`, if given, receives both terms
-    ("flow", "state"), so a caller can log them apart and validate on the velocity alone."""
+    ("flow", "state"), so a caller can log them apart and validate on the velocity alone. With
+    `state_t0` > 0 the first `round(B * state_t0)` rows are put at t = 0 and only they feed the
+    state loss (they still train the velocity: t = 0 is the sampler's first step)."""
     B = x1.shape[0]
     x0 = torch.randn(x1.shape, generator=gen).to(x1.device, x1.dtype)
     t = sample_t(B, gen, x1.device)
+    head = state is not None and getattr(model, "state_head", None) is not None
+    k = 0                       # rows the state loss reads; 0 = all of them (the first design)
+    t0 = getattr(getattr(model, "fc", None), "state_t0", 0.0)
+    if head and t0 > 0:
+        # G5c: these rows' predicted frames are pure noise, so the head can only answer from
+        # the given frames; it cannot read the answer off a half-drawn picture
+        k = max(1, round(B * t0))
+        t = torch.cat([torch.zeros(k, device=t.device, dtype=t.dtype), t[k:]])
     tt = t.view(B, *([1] * (x1.dim() - 1)))            # a picture (4-D) or a clip (5-D)
     x_t = (1 - tt) * x0 + tt * x1
     c = getattr(getattr(model, "fc", None), "context_frames", 0)
     if c:                       # G5b: the given frames are the real ones, and carry no loss
         x_t = torch.cat([x1[:, :c], x_t[:, c:]], dim=1)
-    head = state is not None and getattr(model, "state_head", None) is not None
     if head:
         v, st = model(x_t, t, words, want_state=True)
     else:
@@ -337,7 +352,8 @@ def flow_loss(model: FlowModel, x1: torch.Tensor, words: torch.Tensor,
     if parts is not None:
         parts["flow"] = float(loss.detach())
     if head:
-        sl = state_loss(st, state[0].to(st.device), state[1].to(st.device))
+        rows = slice(0, k) if k else slice(None)
+        sl = state_loss(st[rows], state[0][rows].to(st.device), state[1][rows].to(st.device))
         if parts is not None:
             parts["state"] = float(sl.detach())
         loss = loss + model.fc.state_weight * sl
@@ -353,9 +369,9 @@ def sample(model, captions: list[str], *, steps: int | None = None, guidance: fl
     model (G5b) is handed its first frames as `context` and they are held fixed throughout.
 
     G5c: with a `states` list and a model with a state head, the head's reading (in pixels,
-    `(B, T, S, 4)`) at the step nearest t = 0.5 is appended to it: the middle of the path,
-    where training put most of its times (logit-normal), on the model's own half-drawn clip.
-    The drawing itself is unchanged by asking."""
+    `(B, T, S, 4)`) is appended to it: at the step nearest t = 0.5 for the first design (which
+    then reads back the model's own half-drawn clip), at the first step (t = 0, the predicted
+    frames still pure noise) for a `state_t0` model. The drawing itself is unchanged by asking."""
     fc = model.fc
     steps = steps or fc.sample_steps
     B = len(captions)
@@ -375,8 +391,10 @@ def sample(model, captions: list[str], *, steps: int | None = None, guidance: fl
     guide = guidance != 1.0
     null = (model.null_condition(words) if hasattr(model, "null_condition")
             else torch.full_like(words, NULL))
-    read_at = (steps // 2 if states is not None and getattr(model, "state_head", None) is not None
-               else -1)
+    # the first design reads halfway; a state_t0 model is read where it was trained, at t = 0,
+    # where the predicted frames are still pure noise
+    read_at = ((0 if getattr(fc, "state_t0", 0.0) > 0 else steps // 2)
+               if states is not None and getattr(model, "state_head", None) is not None else -1)
     for i in range(steps):
         t = torch.full((B,), i / steps, device=device)
         ask = i == read_at

@@ -704,3 +704,89 @@ def test_the_sampler_reads_the_head_halfway_without_changing_the_drawing(monkeyp
         if guidance == 1.0:
             assert torch.equal(x, plain)
     assert asked_at == [0.5, 0.5]
+
+
+# ---- the state head, second try: it may only answer where it cannot read --------------------
+
+def test_the_second_state_run_changes_two_keys():
+    from aksharallm.config import config_to_dict
+    from aksharallm.pictures.train_flow import load_flow_config
+
+    def flat(name):
+        d = config_to_dict(load_flow_config(f"configs/{name}.yaml"))
+        d.pop("name")
+        d["train"].pop("out_dir")
+        return {f"{k}.{kk}": v for k, sub in d.items() for kk, v in sub.items()}
+    a, s = flat("flow-collide-shapes"), flat("flow-collide-shapes-state0")
+    assert {k for k in a if a[k] != s[k]} == {"flow.state_weight", "flow.state_t0"}
+    assert 0 < s["flow.state_weight"] < 1 and 0 < s["flow.state_t0"] < 1
+
+
+def test_the_state_loss_reads_only_rows_whose_future_is_pure_noise(monkeypatch):
+    """The first head learned to read the half-noised predicted frames. A state_t0 model's state
+    loss must come only from rows at t = 0, whose predicted frames carry nothing of the answer:
+    change the answer and those rows' inputs do not change at all."""
+    from aksharallm.pictures import flow as F
+    model = _tiny_flow(1.0)
+    model.fc.state_t0 = 0.5
+    seen, real = [], model.forward
+
+    def spy(x, t, w, want_state=False):
+        out = real(x, t, w, want_state)
+        seen.append((x.detach().clone(), t.detach().clone(), out[1].detach().clone() if want_state else None))
+        return out
+    monkeypatch.setattr(model, "forward", spy)
+    words = torch.zeros(4, 3, dtype=torch.long)
+    true = F.state_units(torch.rand(4, FRAMES, 3, 4) * 40 + 10)
+    mask = torch.ones(4, 3, dtype=torch.bool)
+    x1 = torch.randn(4, FRAMES, 2, 4, 4)
+    other = x1.clone()
+    other[:, 3:] = torch.randn_like(other[:, 3:]) * 3            # a different answer
+    parts = {}
+    F.flow_loss(model, x1, words, torch.Generator().manual_seed(2), state=(true, mask), parts=parts)
+    F.flow_loss(model, other, words, torch.Generator().manual_seed(2), state=(true, mask))
+    (xa, ta, st), (xb, tb, _) = seen
+    assert torch.equal(ta[:2], torch.zeros(2)) and (ta[2:] > 0).all()
+    assert torch.equal(xa[:2, 3:], xb[:2, 3:])                     # the answer is not in them
+    assert not torch.equal(xa[2:, 3:], xb[2:, 3:])                 # (it is in the others)
+    # and only those rows are scored: the reading of the others does not enter the loss
+    want = float(F.state_loss(st[:2], true[:2], mask[:2]))
+    assert abs(parts["state"] - want) < 1e-6
+    assert abs(parts["state"] - float(F.state_loss(st, true, mask))) > 1e-6
+
+
+def test_a_state_t0_model_is_read_at_the_first_step_and_validated_like_the_control(monkeypatch):
+    from aksharallm.pictures import flow as F
+    model = _tiny_flow(1.0).eval()
+    model.fc.state_t0 = 0.25
+    asked, real = [], model.forward
+
+    def spy(x, t, w, want_state=False):
+        if want_state:
+            asked.append(float(t[0]))
+        return real(x, t, w, want_state)
+    monkeypatch.setattr(model, "forward", spy)
+    states = []
+    F.sample(model, ["two red circles"] * 2, steps=4, seed=1, context=torch.randn(2, 3, 2, 4, 4),
+             states=states)
+    assert asked == [0.0] and states[0].shape == (2, FRAMES, 3, 4)
+    # val stays the velocity loss on the control's noise and times, rows at t = 0 or not
+    from aksharallm.pictures.train_flow import evaluate
+    monkeypatch.setattr(model, "forward", real)
+
+    class Clips:
+        index = list(range(8))
+        manifest = type("M", (), {"kind": "videos"})()
+
+        def __len__(self):
+            return 8
+
+        def rows(self, idx):
+            g = np.random.default_rng(int(idx[0]))
+            return g.standard_normal((len(idx), FRAMES, 2, 4, 4)).astype(np.float32), ["two red circles"] * len(idx)
+    states = (np.random.default_rng(0).uniform(10, 50, (8, FRAMES, 3, 4)).astype(np.float32),
+              np.ones((8, 3), dtype=bool))
+    off = lambda: torch.autocast("cpu", enabled=False)
+    out = {}
+    assert evaluate(model, Clips(), "cpu", 4, 2, off, states, out) == evaluate(model, Clips(), "cpu", 4, 2, off)
+    assert out["state"] > 0

@@ -925,7 +925,9 @@ than doubles the colliding clips within 2 px (60k model 6.9 → 15.2%); about 60
 is belief, 40% noise. A first state head (`scripts/audio.sh flow-collide-shapes-state`, a head
 that says every shape's position and velocity as numbers beside the picture) failed: it learned to
 read the half-drawn frames instead of predicting them, and its gradient swamped the drawing (0.2%
-vs 30.3%; [doc 26](26-pictures.md) § A state head).
+vs 30.3%; [doc 26](26-pictures.md) § A state head). The second try trains the head only on clips
+whose predicted frames are pure noise, so it has to predict: `scripts/audio.sh
+flow-collide-shapes-state0`.
 
 **How you know G2 worked:** first run, 56 minutes on the card: 99% of seen captions and 100% of
 the never-seen purple triangles drawn right, against 89% / 70% for the best G1, no copies.

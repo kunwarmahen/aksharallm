@@ -2000,6 +2000,43 @@ Both point at the same change for a second try: train the head only where it can
 clips of a batch whose predicted frames are given at t = 0 (pure noise) and read it at the
 sampler's first step, with a weight small enough that the clip stops binding.
 
+**Second try (built 2026-12-05, queued for the 12-06 night window).** One more key,
+`flow.state_t0`: the share of each batch put at t = 0, and the only rows the state loss reads.
+`configs/flow-collide-shapes-state0.yaml` is the control with two keys changed (a test pins
+them): `state_weight: 0.1`, `state_t0: 0.25`.
+
+```mermaid
+flowchart LR
+    B["a batch of 64 clips"] --> Z["16 clips at t = 0:<br/>given frames + pure noise"]
+    B --> O["48 clips at logit-normal t"]
+    Z & O --> T["transformer (shared)"]
+    T --> V["velocity loss: all 64"]
+    T --> H["state loss: the 16 only<br/>(nothing to read, so it must predict)"]
+```
+
+* **What the head may see.** In those rows the predicted frames are exactly the noise, so
+  changing the answer does not change the head's input at all; a test asserts exactly that, and
+  that the other rows' readings do not enter the state loss.
+* **Where it is read.** `sample` reads a `state_t0` model at its first step (t = 0), the
+  condition it was trained in, instead of halfway.
+* **Validation.** `evaluate` now runs the velocity on its own pass with the control's noise and
+  times, and the head on a second pass with its own noise, so val stays comparable with 0.132
+  even though training moves rows to t = 0.
+* **The one confound.** The t = 0 rows still train the velocity (t = 0 is the sampler's first
+  step, so it is a real training point), so the velocity sees a little more of t = 0 than the
+  control's. Weight 0.1 is chosen to stop the gradient clip binding; watch `grad_norm` in the
+  step line against the control's ~0.26.
+
+How to read it: a head column well above the first try's 0.3%, especially on colliding clips, is
+the model predicting the physics from the given frames, and the from-pixels 75% is its ceiling.
+Drawings back near the control's 30.3% say the gradient no longer swamps the picture.
+
+```bash
+scripts/audio.sh flow-collide-shapes-state0
+python -m aksharallm.pictures bounce-report flow-collide-shapes-state0 --device cuda
+python -m aksharallm.pictures bounce-compare <its report> <its report> --b-head
+```
+
 ## Traps to keep
 
 1. **A score that borrows a name it does not earn.** There is no FID here: FID needs a
@@ -2050,7 +2087,7 @@ sampler's first step, with a weight small enough that the clip stops binding.
 | 21 | [`pictures/adversarial.py`](../aksharallm/pictures/adversarial.py) → `PatchDiscriminator`, `d_loss`, `g_loss`, `adaptive_weight` · [`measure.py`](../aksharallm/pictures/measure.py) → `sharpness` · [`photos.py`](../aksharallm/pictures/photos.py) → `recon_report`, `through` | sharper photos: the discriminator beside the pixel loss, its late start and adaptive weight in `train_ae.py`, and the fine-detail measure that says whether it worked |
 | 22 | [`pictures/video.py`](../aksharallm/pictures/video.py) → `render_clip`, `motion_of`, `judge_clip`, `encode_video_latents` · [`flow.py`](../aksharallm/pictures/flow.py) → `FlowModel.forward` (5-D input, `frame_emb`) | G5: the clip corpus as descriptions and seeds, the judge on every frame plus the centre's motion, every frame to the latent, and the flow model over eight frames in one sequence |
 | 23 | [`pictures/bounce.py`](../aksharallm/pictures/bounce.py) → `trajectory`, `state_of`, `judge`, `baseline` · [`flow.py`](../aksharallm/pictures/flow.py) → `flow_loss`, `sample` (`context_frames`) | G5b: the physics and its one rule about the given frames, the judge against the simulator, the two baselines, and the given frames held clean, fixed and loss-free. G5c: `_collide_path` (sub-steps, the approach test, the impulse), `CONTACT`, `CLEAN`, `held_out`'s colliding triangles, the `walls only` guess, `follows`, and the collide-angle world (`VERTICAL_DEG`, `shape-v`, `collides_vertically`). Several draws: `pool` (the bias/spread identity), `several`, `draws_report` (`DRAW_SEED`) |
-| 24 | [`flow.py`](../aksharallm/pictures/flow.py) → `state_loss`, `FlowModel.state_head`, `flow_loss(state=)`, `sample(states=)` · [`bounce.py`](../aksharallm/pictures/bounce.py) → `clip_state`, `corpus_states`, `head_verdict` · [`train_flow.py`](../aksharallm/pictures/train_flow.py) → `state_batch`, `evaluate` | the state head: one shape-to-slot assignment per clip and the first n slots, the head's loss on the same forward pass, val kept to the velocity, the head read halfway along the path, and judged like a drawing |
+| 24 | [`flow.py`](../aksharallm/pictures/flow.py) → `state_loss`, `FlowModel.state_head`, `flow_loss(state=)`, `sample(states=)` · [`bounce.py`](../aksharallm/pictures/bounce.py) → `clip_state`, `corpus_states`, `head_verdict` · [`train_flow.py`](../aksharallm/pictures/train_flow.py) → `state_batch`, `evaluate` | the state head: one shape-to-slot assignment per clip and the first n slots, the head's loss on the same forward pass, val kept to the velocity, the head read halfway along the path, and judged like a drawing. The second try: `state_t0` (the rows put at t = 0 in `flow_loss`, the only ones the state loss reads), the read at the sampler's first step, and `evaluate`'s two passes |
 | 24 | [`portal/pictures.py`](../aksharallm/portal/pictures.py) · [`static/js/pictures.js`](../aksharallm/portal/static/js/pictures.js) | the Pictures tab: reports with the gallery inlined (paths re-checked to sit inside `logs/pictures/`), compare, inline Draw, jobs through `portal/jobs.py` |
 
 Tests: `tests/test_pictures.py`. They cover the reader on every count × colour × shape, the
@@ -2163,6 +2200,15 @@ verdicts pair against the drawings; the sampler reads the head halfway, from the
 under guidance, without changing the drawing. Twelve mutants red, two of them only after the tests
 were tightened: the empty-slot rule (its first test never built the case where a real slot matches
 "no shape") and the guidance half (the first test checked shapes, not which half was read).
+
+The second try adds three (44): the run changes exactly `state_weight` and `state_t0`; the state
+loss's rows are at t = 0, their inputs do not change when the answer does (the other rows' do),
+and only their readings enter the loss; a `state_t0` model is read at the sampler's first step and
+its validation equals the velocity-only number. Six mutants red (no t = 0 rows, the loss over
+every row, the t = 0 rows put at the end, the read moved back halfway, the head's validation pass
+sharing the velocity's noise, the velocity total taken after the head's pass), checked with the
+bytecode cache off: a mutant restored in the same second at the same size left a stale `.pyc`
+that made the clean code fail once.
 
 G4b adds `tests/test_clip.py` (13): the reader on every scene and on a wrong size and place,
 a corpus that never draws its held-out combinations, scene captions round-tripping while shapes
