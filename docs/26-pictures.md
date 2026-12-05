@@ -1886,6 +1886,22 @@ job (`logs/queue/noise-1204.sh`, Fri 12-04 00:30). A three-clip CPU smoke of the
 the colliding frames' spread share at 39% with two draws: a hint that most of the miss is
 belief, not noise, to be settled by the full run.
 
+**Measured (night of 12-04, `logs/queue/noise-1204.log`).** The sampler's settings do nothing:
+25 or 200 Euler steps and guidance 2 against the default report are all within noise (every row
+p >= 0.125; seen 30.3% vs 30.2 / 29.9 / 29.8%). Averaging draws does a lot:
+
+| model | seen, draw 0 → consensus of 8 | colliding | best of 8 (oracle), colliding | spread share, colliding |
+|---|---|---|---|---|
+| flow-collide-shapes (30k) | 30.3 → **41.7%** (115–13, p 1e-21) | 3.3 → **10.1%** (40–3, p 3e-9) | 12.2% | 43% |
+| flow-collide-shapes-long (60k) | 38.3 → **46.6%** (90–16, p 1e-13) | 6.9 → **15.2%** (54–9, p 6e-9) | 21.8% | 41% |
+
+A single draw's squared error on colliding frames is about 60% belief and 40% sampler noise
+(spread share 0.41–0.44 for both models, and the same on clips where shapes stay apart). So
+both are real: averaging eight draws more than doubles the colliding clips within 2 px, and the
+consensus still sits far below the from-pixels 75%, because most of the miss is what every draw
+agrees on. By frame 8 of a colliding clip the 60k model's average is still 4.6 px from the
+physics (spread 4.0 px).
+
 ### A state head (built 2026-12-03)
 
 If the night run says the miss is mostly bias, sampling differently will not fix it; what the
@@ -1934,7 +1950,7 @@ Three things keep the pair honest:
   reading scores 100% (positive control). `bounce-compare R R --b-head` pairs a model's drawings
   against its own head.
 
-How to read the result, against the control's 3.3% of colliding clips within 2 px and the
+How the result was meant to be read, against the control's 3.3% of colliding clips within 2 px and the
 from-pixels 75%:
 
 | state head column | drawings | reading |
@@ -1952,8 +1968,37 @@ python -m aksharallm.pictures bounce-compare <its report> <its report> --b-head
 
 Cost: the head is 0.27M parameters on 39.3M and one more small matmul; a 21-step CPU smoke ran at
 the control's speed. The training line splits the loss (`loss 3.91 = flow 2.19 + 1 x state 1.71`
-at step 0), and val prints the head's error in pixels per number. Not yet trained; it is the run to
-queue once the bias/spread answer is in.
+at step 0), and val prints the head's error in pixels per number. Trained the night of 12-05 (below).
+
+**Measured (night of 12-05, `logs/queue/state-1205.log`): it failed, and the head is why.**
+30k steps, same seed and data as the control. The drawings: seen **0.2%** within 2 px against the
+control's 30.3% (0–271, p 5e-82), colliding 0.0%, purple triangles 0.0%. The head itself: seen
+0.3%, colliding 0%. Val (the velocity loss alone) **0.251 against 0.131**, about twice the
+control's from step 500 to the end, while `val_state` fell to 0.0067 (about 0.65 px per number).
+
+A head that accurate on validation and that wrong in a report looked like a readout bug. It is
+not one. Probing the trained checkpoint on 96 test clips (true clips, their latents noised to a
+chosen t, the head read and judged by `head_verdict`):
+
+| predicted frames at t | 0.0 (pure noise) | 0.1 | 0.25 | 0.5 |
+|---|---|---|---|---|
+| head within 2 px | 2.1% | 2.1% | 43.8% | 85.4% |
+| median worst error | 9.3 px | 7.2 px | 2.1 px | 1.1 px |
+
+and the simulator's own state through the same judge scores 100%. **The head learned to read the
+shapes off the half-noised predicted frames, not to predict them.** Logit-normal times put almost
+no training at t near 0, where the frames carry no answer, so the "can only answer from the given
+frames" case in the design above was almost never trained. At sampling time, the frames it reads
+are the model's own half-drawn clip, so it reads back the model's drawing (9–15 px off at every
+Euler step of a traced sample), which is why its column matches the drawings'.
+
+The drawings broke for a second reason: the gradient. The run's gradient norm sat at 1.3–1.4 all
+run (control 0.26) against `grad_clip: 1.0`, so every step was clipped and the state term, small
+as a loss, set the step's direction. The velocity model got a fraction of its learning rate.
+
+Both point at the same change for a second try: train the head only where it cannot read, the
+clips of a batch whose predicted frames are given at t = 0 (pure noise) and read it at the
+sampler's first step, with a weight small enough that the clip stops binding.
 
 ## Traps to keep
 

@@ -920,10 +920,12 @@ it, measure whether the miss is the sampler's noise or the model's belief: `pyth
 aksharallm.pictures bounce-report flow-collide-shapes --draws 8 --device cuda` draws every clip
 eight times and splits the error into bias and spread ([doc 26](26-pictures.md) § Bias or noise).
 In the portal: Pictures → Bouncing shapes (G5b) and collisions (G5c), world *collide*, **Draws per
-clip**. If the miss is belief, the next run is ready: `scripts/audio.sh flow-collide-shapes-state`
-adds a head that says every shape's position and velocity as numbers beside the picture, and its
-`bounce-report` judges that head as a **state head** column ([doc 26](26-pictures.md) § A state
-head).
+clip**. Measured: the sampler's settings change nothing, but the average of eight draws more
+than doubles the colliding clips within 2 px (60k model 6.9 → 15.2%); about 60% of a draw's error
+is belief, 40% noise. A first state head (`scripts/audio.sh flow-collide-shapes-state`, a head
+that says every shape's position and velocity as numbers beside the picture) failed: it learned to
+read the half-drawn frames instead of predicting them, and its gradient swamped the drawing (0.2%
+vs 30.3%; [doc 26](26-pictures.md) § A state head).
 
 **How you know G2 worked:** first run, 56 minutes on the card: 99% of seen captions and 100% of
 the never-seen purple triangles drawn right, against 89% / 70% for the best G1, no copies.

@@ -59,3 +59,7 @@ python -m aksharallm.pictures bounce-compare <its -draws8-first.json> <its -draw
 On the CPU one draw of the 1,140 test clips takes about four hours, so this is a job for the card.
 In the **Pictures** tab, set **Draws per clip** before Make a bounce report; a consensus report
 shows the bias / spread table under its main one.
+
+Measured on the card (2026-12-04): averaging eight draws took the 60k-step model's colliding clips
+within 2 px from 6.9% to 15.2% (54–9), and the spread share was about 0.41: roughly 60% of one
+draw's error is belief, 40% noise, while 25 or 200 Euler steps and guidance 2 changed nothing.
