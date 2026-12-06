@@ -148,7 +148,9 @@ def evaluate(model, ds, device, batch_size, batches, amp, states=None,
 
     G5c: the returned number is ALWAYS the velocity loss alone, so a run with a state head
     is validated (and its "best" chosen) on exactly what its control is. With `states`, the
-    head's own val loss on the same forward passes goes to `out["state"]`."""
+    head's own val loss on the same forward passes goes to `out["state"]`. A `state_cond`
+    model's velocity pass is given the exact simulator state in its tokens (`val_cond`): it
+    is then NOT comparable with the control's, and the run header says so."""
     was = model.training
     model.eval()
     gen = torch.Generator().manual_seed(1234)
@@ -167,7 +169,11 @@ def evaluate(model, ds, device, batch_size, batches, amp, states=None,
         with amp():
             # the velocity alone, on exactly the noise and times the control sees; the head's
             # own loss on a separate pass with its own noise (a state_t0 model moves rows to t = 0)
-            flow_loss(model, x1, words, gen, parts=parts)
+            if getattr(model.fc, "state_cond", False):
+                flow_loss(model, x1, words, gen, state=state_batch(states, idx), parts=parts,
+                          val_cond=True)
+            else:
+                flow_loss(model, x1, words, gen, parts=parts)
             total += parts["flow"]
             if states is not None:
                 flow_loss(model, x1, words, gen_s, state=state_batch(states, idx), parts=parts)
@@ -239,6 +245,9 @@ def main(argv=None) -> int:
     if fc.state_t0 > 0 and fc.state_weight <= 0:
         raise SystemExit("flow.state_t0 moves rows to t = 0 for the state head: it needs "
                          "flow.state_weight > 0")
+    if fc.state_cond and not (fc.state_weight > 0 and fc.state_t0 > 0):
+        raise SystemExit("flow.state_cond draws from the head's reading at t = 0: it needs "
+                         "flow.state_weight > 0 and flow.state_t0 > 0")
     if fc.state_weight > 0:
         # G5c: the state head learns from the simulator, so it needs a clip corpus whose
         # physics can be replayed (a bounce/collide world) and frames to predict
@@ -281,6 +290,12 @@ def main(argv=None) -> int:
               + (f", on the {fc.state_t0:.0%} of each batch given at t = 0 (pure-noise future)"
                  if fc.state_t0 > 0 else "") + "; val stays the velocity loss alone (comparable with the "
               "control), the head's own val is logged as val_state")
+    if fc.state_cond:
+        print(f"draws from the state: {model.n_cond} state tokens (one per predicted frame and "
+              f"slot), fed the simulator's state + noise {fc.state_cond_noise:g} px, empty on "
+              f"{fc.state_cond_drop:.0%} of rows and every head row; the sampler fills them from "
+              "the head at t = 0. val gives them the exact state, so it is NOT comparable with "
+              "the control's")
 
     opt = torch.optim.AdamW(model.parameters(), lr=cfg.optim.lr,
                             betas=(cfg.optim.beta1, cfg.optim.beta2),

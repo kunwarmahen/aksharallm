@@ -790,3 +790,120 @@ def test_a_state_t0_model_is_read_at_the_first_step_and_validated_like_the_contr
     out = {}
     assert evaluate(model, Clips(), "cpu", 4, 2, off, states, out) == evaluate(model, Clips(), "cpu", 4, 2, off)
     assert out["state"] > 0
+
+
+# ---- G5c, drawing from the numbers: the state tokens ------------------------------------
+
+def _tiny_cond():
+    from aksharallm.pictures.flow import FlowConfig, FlowModel
+    torch.manual_seed(0)
+    fc = FlowConfig(space="latent", image_size=4, channels=2, patch=1, frames=FRAMES,
+                    context_frames=3, d_model=32, n_layers=1, n_heads=2, state_weight=0.1,
+                    state_t0=0.25, state_cond=True)
+    m = FlowModel(fc)
+    with torch.no_grad():            # a non-zero head and readout, so every path can be seen
+        for p in m.parameters():
+            if p.abs().sum() == 0:
+                p.normal_(0, 0.1)
+    return m
+
+
+def test_the_drawing_from_state_run_changes_one_key():
+    from aksharallm.config import config_to_dict
+    from aksharallm.pictures.train_flow import load_flow_config
+
+    def flat(name):
+        d = config_to_dict(load_flow_config(f"configs/{name}.yaml"))
+        d.pop("name")
+        d["train"].pop("out_dir")
+        return {f"{k}.{kk}": v for k, sub in d.items() for kk, v in sub.items()}
+    a, s = flat("flow-collide-shapes-state0"), flat("flow-collide-shapes-cond")
+    assert {k for k in a if a[k] != s[k]} == {"flow.state_cond"}
+    assert s["flow.state_cond"] is True
+
+
+def test_the_state_tokens_are_a_set_and_change_the_velocity():
+    """The head's slot order is arbitrary (its loss takes the best assignment), so the tokens
+    must not care which slot holds which shape; and they must actually reach the drawing."""
+    m = _tiny_cond().eval()
+    x, t, w = torch.randn(2, FRAMES, 2, 4, 4), torch.full((2,), 0.3), torch.tensor([[4, 5, 6]] * 2)
+    st = torch.randn(2, FRAMES - 3, 3, 4)
+    present = torch.tensor([[True, True, False], [True, True, True]])[:, None].expand(2, FRAMES - 3, 3)
+    with torch.no_grad():
+        v = m(x, t, w, cond=(st, present))
+        perm = [2, 0, 1]
+        vp = m(x, t, w, cond=(st[:, :, perm], present[:, :, perm]))
+        v0 = m(x, t, w)
+        v_other = m(x, t, w, cond=(st + 1.0, present))
+    assert v.shape == x.shape
+    assert torch.allclose(v, vp, atol=1e-5)
+    assert not torch.allclose(v, v0) and not torch.allclose(v, v_other)
+    # an empty slot holds nothing: what is written there cannot matter
+    junk = st.clone()
+    junk[0, :, 2] = 99.0
+    with torch.no_grad():
+        assert torch.allclose(v, m(x, t, w, cond=(junk, present)), atol=1e-5)
+
+
+def test_the_head_rows_are_never_handed_the_answer(monkeypatch):
+    """The head's t = 0 rows must see empty state tokens, or the head copies its answer from
+    them; the rest see the noisy state, and the velocity loss covers every row."""
+    from aksharallm.pictures import flow as F
+    m = _tiny_cond()
+    B = 8
+    k = round(B * m.fc.state_t0)
+    seen, real = [], m.forward
+
+    def spy(x, t, w, want_state=False, cond=None):
+        seen.append(cond)
+        return real(x, t, w, want_state, cond)
+    monkeypatch.setattr(m, "forward", spy)
+    x1 = torch.randn(B, FRAMES, 2, 4, 4)
+    words = torch.tensor([[4, 5, 6]] * B)
+    true = F.state_units(torch.from_numpy(
+        np.random.default_rng(0).uniform(10, 50, (B, FRAMES, 3, 4)).astype(np.float32)))
+    mask = torch.ones(B, 3, dtype=torch.bool)
+    m.fc.state_cond_drop = 0.0
+    F.flow_loss(m, x1, words, torch.Generator().manual_seed(3), state=(true, mask))
+    st, present = seen[-1]
+    assert not present[:k].any() and present[k:].all()
+    noise = st[k:] - true[k:, 3:]
+    # state_cond_noise px on centres, half on velocities, in units of 8 px
+    sd = m.fc.state_cond_noise / F.STATE_SCALE
+    assert 0.7 * sd < float(noise[..., :2].std()) < 1.3 * sd
+    assert 0.35 * sd < float(noise[..., 2:].std()) < 0.65 * sd
+    # validation: the exact state, every row, no head rows
+    F.flow_loss(m, x1, words, torch.Generator().manual_seed(3), state=(true, mask), val_cond=True)
+    st, present = seen[-1]
+    assert present.all() and torch.equal(st, true[:, 3:].float())
+
+
+def test_the_sampler_draws_from_the_head_read_once_at_t0(monkeypatch):
+    from aksharallm.pictures import flow as F
+    m = _tiny_cond().eval()
+    calls, real = [], m.forward
+
+    def spy(x, t, w, want_state=False, cond=None):
+        out = real(x, t, w, want_state, cond)
+        calls.append((float(t[0]), want_state, cond, out[1] if want_state else None))
+        return out
+    monkeypatch.setattr(m, "forward", spy)
+    states = []
+    ctx = torch.randn(2, 3, 2, 4, 4)
+    F.sample(m, ["two red circles", "three red circles"], steps=3, seed=1, context=ctx,
+             states=states, counts=[2, 3])
+    first = calls[0]
+    assert first[0] == 0.0 and first[1] and first[2] is None       # read with empty tokens
+    head = first[3][:, 3:].float()
+    assert len(calls) == 4 and all(c[2] is not None and not c[1] for c in calls[1:])
+    st, present = calls[1][2]
+    assert torch.equal(st, head)
+    assert present[0, :, :2].all() and not present[0, :, 2].any() and present[1].all()
+    assert torch.allclose(states[0], F.state_pixels(first[3].float()))
+    # handed the truth instead, the head is not read and the tokens hold exactly that state
+    calls.clear()
+    truth = torch.from_numpy(np.random.default_rng(1).uniform(10, 50, (2, FRAMES, 3, 4)).astype(np.float32))
+    F.sample(m, ["two red circles"] * 2, steps=2, seed=1, context=ctx,
+             given_state=(truth, torch.tensor([[True, True, False]] * 2)))
+    assert len(calls) == 2 and not any(c[1] for c in calls)
+    assert torch.allclose(calls[0][2][0], F.state_units(truth)[:, 3:])

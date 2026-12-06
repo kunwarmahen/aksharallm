@@ -78,4 +78,6 @@ The second try (`flow-collide-shapes-state0`) trains the head only on the quarte
 whose predicted frames are pure noise, and reads it at the sampler's first step. It worked
 (2026-12-06): drawings 30.3 → 39.2% seen and 3.3 → 10.1% colliding, and on colliding clips the
 head's own numbers (16.6%) beat its drawings. Closing the leak is what turned the same head from
-harmful into useful.
+harmful into useful. The next run (`flow-collide-shapes-cond`) feeds the head's numbers back
+as tokens the drawing is made from, and keeps them empty on the head's own rows for the same
+reason: a head handed its answer copies it.

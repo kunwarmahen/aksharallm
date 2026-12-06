@@ -1,0 +1,67 @@
+# G5c, drawing from the numbers (docs/26 § Drawing from the numbers): flow-collide-shapes-state0
+# with ONE key changed (a test pins it): flow.state_cond true. The second state head worked, and
+# on colliding clips its numbers were right more often than the model's drawings (16.6% vs 10.1%
+# within 2 px). So here every predicted frame also gets one token per shape slot holding that
+# shape's centre and velocity, and the sampler fills them from the model's own head, read once at
+# t = 0: the picture is drawn FROM the state the model predicted. Training feeds the simulator's
+# state with 1.5 px of noise (half on velocities) and leaves the tokens empty on 10% of rows and on
+# every head row (else the head could copy its answer from them). val gives the tokens the exact
+# state, so it is NOT comparable with the control's.
+#
+#   scripts/audio.sh flow-collide-shapes-cond
+#   python -m aksharallm.pictures bounce-report flow-collide-shapes-cond --device cuda
+#   python -m aksharallm.pictures bounce-report flow-collide-shapes-cond --state-from truth --device cuda
+#   python -m aksharallm.pictures bounce-compare <state0 report> <this report>
+name: flow-collide-shapes-cond
+
+flow:
+  space: latent
+  image_size: 8           # set from the latents (8 frames x 8 channels x 8x8)
+  channels: 8
+  frames: 8
+  context_frames: 3       # frames 1-3 given (the real ones); 4-8 predicted
+  patch: 1                # one token per latent cell: 8 x 64 = 512 tokens
+  d_model: 512
+  n_layers: 12
+  n_heads: 8
+  dropout: 0.0
+  cfg_drop: 0.1
+  sample_steps: 50
+  tokenizer: checkpoints/ae-shapes/ckpt_best.pt       # wrote the latents, decodes every frame
+  score_tokenizer: null
+  books: 2
+  text: checkpoints/tiny/ckpt_best.pt
+  text_tokenizer: data/tinystories/tokenizer.json
+  text_len: 12
+  state_weight: 0.1        # small enough that the gradient clip stops binding (the first try: norm 1.3 vs 0.26)
+  state_t0: 0.25           # a quarter of each batch at t = 0: the ONLY rows the state loss reads
+  state_cond: true         # draw from the state: the one key this run changes
+
+data:
+  corpus: data/vision/collide48k
+  latents: data/pictures/latents-ae-shapes-collide48k
+  codes: none
+
+optim:
+  lr: 3.0e-4
+  min_lr_ratio: 0.1
+  warmup_steps: 1000
+  weight_decay: 0.0
+  beta1: 0.9
+  beta2: 0.99
+  grad_clip: 1.0
+  schedule: cosine
+
+train:
+  out_dir: checkpoints/flow-collide-shapes-cond
+  batch_size: 64
+  max_steps: 30000
+  eval_every: 1000
+  eval_batches: 8
+  sample_every: 5000
+  sample_k: 2
+  sample_guidance: 1.0
+  ckpt_every: 2000
+  log_every: 50
+  seed: 1337
+  resume: auto

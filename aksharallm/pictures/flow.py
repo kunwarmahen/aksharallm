@@ -123,6 +123,16 @@ class FlowConfig:
     #: (every row, any t, read halfway), which learned to read the half-noised frames instead of
     #: predicting them (docs/26 § A state head).
     state_t0: float = 0.0
+    #: G5c, drawing from the numbers: every predicted frame also gets one token per shape slot
+    #: holding that shape's centre and velocity there (`FlowModel.cond_in`), and the sampler
+    #: fills them from the model's own head, read once at t = 0, so the picture is drawn from
+    #: the state the model predicted. Training feeds the simulator's state with noise added
+    #: (`state_cond_noise` px on centres, half that on velocities, so the drawing does not
+    #: trust it blindly) and leaves the tokens empty on `state_cond_drop` of the rows and on
+    #: every head row (whose answer must not be handed to it). Needs `state_t0` > 0.
+    state_cond: bool = False
+    state_cond_noise: float = 1.5
+    state_cond_drop: float = 0.1
 
     @property
     def grid(self) -> int:
@@ -164,6 +174,9 @@ class FlowModel(nn.Module):
         d = fc.d_model
         self.n_cap = fc.text_len if fc.text else CAPTION_LEN
         n_tokens = 1 + self.n_cap + fc.frames * fc.grid * fc.grid
+        self.n_cond = ((fc.frames - fc.context_frames) * fc.state_slots
+                       if getattr(fc, "state_cond", False) else 0)
+        n_tokens += self.n_cond
         self.cfg = ModelConfig(vocab_size=1, d_model=d, n_layers=fc.n_layers,
                                n_heads=fc.n_heads, dropout=fc.dropout, causal=False, embeds_only=True,
                                max_seq_len=n_tokens)
@@ -193,16 +206,24 @@ class FlowModel(nn.Module):
         self.state_head = (nn.Sequential(nn.LayerNorm(d), nn.Linear(d, d), nn.SiLU(),
                                          nn.Linear(d, fc.state_slots * STATE_DIM))
                            if fc.state_weight > 0 else None)
+        # G5c, drawing from the numbers: one token per predicted frame and shape slot. The same
+        # little network reads every slot (no slot embedding), so the tokens are a set and the
+        # head's arbitrary slot order cannot matter; an empty slot is one learned vector.
+        if self.n_cond:
+            self.cond_in = nn.Sequential(nn.Linear(STATE_DIM, d), nn.SiLU(), nn.Linear(d, d))
+            self.cond_empty = nn.Parameter(torch.randn(d) * 0.02)
         for e in (self.row_emb, self.col_emb, self.word_emb, self.slot_emb):
             nn.init.normal_(e.weight, std=0.02)
         nn.init.zeros_(self.out.weight)          # start by predicting zero velocity
         nn.init.zeros_(self.out.bias)
 
     def forward(self, x_t: torch.Tensor, t: torch.Tensor, words: torch.Tensor,
-                want_state: bool = False):
+                want_state: bool = False, cond: tuple | None = None):
         """The velocity; with `want_state` (a model with a state head, clips only) also
         `(B, T, slots, 4)` from the head: each frame's patch states averaged, then read out as
-        every slot's centre and velocity in `state_units`."""
+        every slot's centre and velocity in `state_units`. A `state_cond` model also takes
+        `cond` = `(state, present)`: `(B, P, slots, 4)` in `state_units` for the P predicted
+        frames and `(B, P, slots)` bool; None = every slot empty."""
         fc = self.fc
         g = torch.arange(fc.grid, device=x_t.device)
         pos = (self.row_emb(g)[:, None] + self.col_emb(g)[None]).reshape(fc.grid * fc.grid, -1)
@@ -225,21 +246,43 @@ class FlowModel(nn.Module):
             cap = self.text_proj(words.to(patches.dtype)) + self.slot_emb.weight[None]
         else:                               # (B, 3) word ids
             cap = self.word_emb(words) + self.slot_emb.weight[None]
-        seq = torch.cat([te[:, None], cap, patches], dim=1)
+        parts = [te[:, None], cap, patches]
+        if self.n_cond:
+            parts.append(self.cond_tokens(cond, patches.shape[0], patches.device, patches.dtype))
+        elif cond is not None:
+            raise ValueError("this model takes no state tokens (flow.state_cond is off)")
+        seq = torch.cat(parts, dim=1)
         h, _ = self.lm(None, inputs_embeds=seq, return_hidden=True)
-        v = self.out(h[:, 1 + self.n_cap:])
+        end = h.shape[1] - self.n_cond               # the state tokens sit after the patches
+        v = self.out(h[:, 1 + self.n_cap:end])
         if clip:
             st = None
             if want_state:
                 if self.state_head is None:
                     raise ValueError("this model has no state head (flow.state_weight is 0)")
-                per_frame = h[:, 1 + self.n_cap:].reshape(B, T, fc.grid * fc.grid, -1).mean(2)
+                per_frame = h[:, 1 + self.n_cap:end].reshape(B, T, fc.grid * fc.grid, -1).mean(2)
                 st = self.state_head(per_frame).reshape(B, T, fc.state_slots, STATE_DIM)
             v = unpatchify(v.reshape(B * T, fc.grid * fc.grid, -1), fc.patch, fc.image_size,
                            fc.channels)
             v = v.reshape(B, T, *v.shape[1:])
             return (v, st) if want_state else v
         return unpatchify(v, fc.patch, fc.image_size, fc.channels)
+
+    def cond_tokens(self, cond, B: int, device, dtype) -> torch.Tensor:
+        """`(B, P * slots, d)`: each predicted frame's slots, read by `cond_in` where a shape is
+        present and `cond_empty` where not, plus that frame's embedding."""
+        fc = self.fc
+        P, S = fc.frames - fc.context_frames, fc.state_slots
+        empty = self.cond_empty.to(dtype).expand(B, P, S, -1)
+        if cond is None:
+            tok = empty
+        else:
+            st, present = cond
+            st = st.to(device)
+            tok = torch.where(present.to(device)[..., None],
+                              self.cond_in(st.to(self.cond_in[0].weight.dtype)).to(dtype), empty)
+        frame = self.frame_emb(torch.arange(fc.context_frames, fc.frames, device=device))
+        return (tok + frame[None, :, None].to(dtype)).reshape(B, P * S, -1)
 
     def attach_text(self, encoder) -> None:
         self._text = [encoder]
@@ -317,7 +360,7 @@ def sample_t(n: int, gen: torch.Generator | None = None, device="cpu") -> torch.
 
 def flow_loss(model: FlowModel, x1: torch.Tensor, words: torch.Tensor,
               gen: torch.Generator | None = None, state: tuple | None = None,
-              parts: dict | None = None) -> torch.Tensor:
+              parts: dict | None = None, val_cond: bool = False) -> torch.Tensor:
     """One flow-matching loss: the MSE between predicted and true velocity on the straight
     path from noise to `x1`. With `gen` the noise and times are reproducible (validation).
 
@@ -326,11 +369,16 @@ def flow_loss(model: FlowModel, x1: torch.Tensor, words: torch.Tensor,
     SAME forward pass is added, times `state_weight`. `parts`, if given, receives both terms
     ("flow", "state"), so a caller can log them apart and validate on the velocity alone. With
     `state_t0` > 0 the first `round(B * state_t0)` rows are put at t = 0 and only they feed the
-    state loss (they still train the velocity: t = 0 is the sampler's first step)."""
+    state loss (they still train the velocity: t = 0 is the sampler's first step).
+
+    A `state_cond` model's state tokens get `noisy_cond` of `state`. `val_cond` is its
+    validation pass: the velocity alone, every row at its own t, tokens holding the exact
+    simulator state (no noise, none emptied), no state loss."""
     B = x1.shape[0]
     x0 = torch.randn(x1.shape, generator=gen).to(x1.device, x1.dtype)
     t = sample_t(B, gen, x1.device)
-    head = state is not None and getattr(model, "state_head", None) is not None
+    head = (state is not None and getattr(model, "state_head", None) is not None
+            and not val_cond)
     k = 0                       # rows the state loss reads; 0 = all of them (the first design)
     t0 = getattr(getattr(model, "fc", None), "state_t0", 0.0)
     if head and t0 > 0:
@@ -343,10 +391,16 @@ def flow_loss(model: FlowModel, x1: torch.Tensor, words: torch.Tensor,
     c = getattr(getattr(model, "fc", None), "context_frames", 0)
     if c:                       # G5b: the given frames are the real ones, and carry no loss
         x_t = torch.cat([x1[:, :c], x_t[:, c:]], dim=1)
+    cond = None
+    if getattr(getattr(model, "fc", None), "state_cond", False):
+        if state is None:
+            raise ValueError("a state_cond model trains with the simulator's state (state=)")
+        cond = noisy_cond(model.fc, state, k, gen, x1.device, keep=val_cond)
+    extra = {"cond": cond} if cond is not None else {}
     if head:
-        v, st = model(x_t, t, words, want_state=True)
+        v, st = model(x_t, t, words, want_state=True, **extra)
     else:
-        v = model(x_t, t, words)
+        v = model(x_t, t, words, **extra)
     err = (v.float() - (x1 - x0).float()) ** 2
     loss = (err[:, c:] if c else err).mean()
     if parts is not None:
@@ -360,10 +414,34 @@ def flow_loss(model: FlowModel, x1: torch.Tensor, words: torch.Tensor,
     return loss
 
 
+def noisy_cond(fc, state: tuple, k: int, gen: torch.Generator | None, device,
+               keep: bool = False) -> tuple[torch.Tensor, torch.Tensor]:
+    """The state tokens' input for training: the simulator's state (`state_units`) of the
+    predicted frames with Gaussian noise (`state_cond_noise` px on centres, half on
+    velocities), present where a shape is, and EMPTY on the first `k` rows (the head's t = 0
+    rows: handing them the answer would let the head copy it) and on a `state_cond_drop`
+    share of the rest. `keep` = no noise and no dropping beyond the first `k` (validation)."""
+    true, mask = state
+    c = fc.context_frames
+    st = true[:, c:].float()
+    B, P, S = st.shape[:3]
+    if not keep and fc.state_cond_noise > 0:
+        scale = torch.tensor([1.0, 1.0, 0.5, 0.5]) * fc.state_cond_noise / STATE_SCALE
+        st = st + torch.randn(st.shape, generator=gen) * scale
+    present = mask.bool()[:, None, :].expand(B, P, S).clone()
+    on = torch.ones(B, dtype=torch.bool)
+    if not keep and fc.state_cond_drop > 0:
+        on = torch.rand(B, generator=gen) >= fc.state_cond_drop
+    on[:k] = False
+    present &= on[:, None, None]
+    return st.to(device), present.to(device)
+
+
 @torch.no_grad()
 def sample(model, captions: list[str], *, steps: int | None = None, guidance: float = 1.0,
            seed: int = 0, device: str = "cpu", context: torch.Tensor | None = None,
-           states: list | None = None) -> torch.Tensor:
+           states: list | None = None, counts: list[int] | None = None,
+           given_state: tuple | None = None) -> torch.Tensor:
     """Captions -> `(B, 3, H, W)` pictures in [-1, 1], by Euler steps from noise. Seeded, so
     the same call draws the same pictures (what makes two settings pairable). A prediction
     model (G5b) is handed its first frames as `context` and they are held fixed throughout.
@@ -371,7 +449,13 @@ def sample(model, captions: list[str], *, steps: int | None = None, guidance: fl
     G5c: with a `states` list and a model with a state head, the head's reading (in pixels,
     `(B, T, S, 4)`) is appended to it: at the step nearest t = 0.5 for the first design (which
     then reads back the model's own half-drawn clip), at the first step (t = 0, the predicted
-    frames still pure noise) for a `state_t0` model. The drawing itself is unchanged by asking."""
+    frames still pure noise) for a `state_t0` model. The drawing itself is unchanged by asking.
+
+    A `state_cond` model draws FROM that reading: one extra pass at t = 0 with empty state
+    tokens reads the head (exactly as it was trained), the first `counts[i]` slots of clip i
+    are filled with it, and every step is then conditioned on them. `given_state` =
+    `(state_pixels (B, T, S, 4), present (B, S))` replaces the head's reading (the truth, to
+    measure how closely the drawing follows the numbers it is given)."""
     fc = model.fc
     steps = steps or fc.sample_steps
     B = len(captions)
@@ -395,19 +479,37 @@ def sample(model, captions: list[str], *, steps: int | None = None, guidance: fl
     # where the predicted frames are still pure noise
     read_at = ((0 if getattr(fc, "state_t0", 0.0) > 0 else steps // 2)
                if states is not None and getattr(model, "state_head", None) is not None else -1)
+    extra, extra2 = {}, {}
+    if getattr(fc, "state_cond", False):
+        c0 = fc.context_frames
+        if given_state is not None:
+            st = state_units(given_state[0].float())[:, c0:].to(device)
+            present = given_state[1].bool()
+        else:
+            if counts is None:
+                raise ValueError("a state_cond model needs each clip's shape count (counts=)")
+            _, st = model(x, torch.zeros(B, device=device), words, want_state=True)
+            if states is not None:
+                states.append(state_pixels(st.float()).cpu())
+            st = st[:, c0:].float()
+            present = torch.arange(fc.state_slots)[None] < torch.tensor(counts)[:, None]
+        present = present[:, None, :].expand(B, st.shape[1], -1).to(device)
+        extra = {"cond": (st, present)}
+        extra2 = {"cond": (torch.cat([st, st]), torch.cat([present, present]))}
+        read_at = -1                          # read once, above
     for i in range(steps):
         t = torch.full((B,), i / steps, device=device)
         ask = i == read_at
         if guide:
             v = model(torch.cat([x, x]), torch.cat([t, t]), torch.cat([words, null]),
-                      **({"want_state": True} if ask else {}))
+                      **({"want_state": True} if ask else {}), **extra2)
             if ask:
                 v, st = v
                 states.append(state_pixels(st[:B].float()).cpu())   # the captioned half
             vc, vu = v[:B], v[B:]
             v = vu + guidance * (vc - vu)
         else:
-            v = model(x, t, words, **({"want_state": True} if ask else {}))
+            v = model(x, t, words, **({"want_state": True} if ask else {}), **extra)
             if ask:
                 v, st = v
                 states.append(state_pixels(st.float()).cpu())
@@ -422,7 +524,8 @@ def sample(model, captions: list[str], *, steps: int | None = None, guidance: fl
 def draw(model, captions: list[str], *, guidance: float = 1.0, steps: int | None = None,
          seed: int = 0, device: str = "cpu", batch: int = 64, tokenizer=None,
          snap: bool | None = None, context: torch.Tensor | None = None,
-         states: list | None = None) -> np.ndarray:
+         states: list | None = None, counts: list[int] | None = None,
+         given_state: tuple | None = None) -> np.ndarray:
     """Captions -> `(B, 64, 64, 3)` uint8 pictures (`(B, T, 64, 64, 3)` clips for G5). A G3 model (`space: latent`) draws a
     normalised latent, which is mapped back with the saved statistics and decoded by
     `tokenizer`'s decoder (the tokenizer that wrote the latents)."""
@@ -435,7 +538,10 @@ def draw(model, captions: list[str], *, guidance: float = 1.0, steps: int | None
     for i in range(0, len(captions), batch):
         x = sample(model, captions[i:i + batch], steps=steps, guidance=guidance,
                    seed=seed + i, device=device,
-                   context=None if context is None else context[i:i + batch], states=states)
+                   context=None if context is None else context[i:i + batch], states=states,
+                   counts=None if counts is None else counts[i:i + batch],
+                   given_state=None if given_state is None else
+                   tuple(g[i:i + batch] for g in given_state))
         if fc.space == "latent":
             if tokenizer is None or fc.latent_mean is None:
                 raise ValueError("a latent (G3) model needs its tokenizer and saved statistics "

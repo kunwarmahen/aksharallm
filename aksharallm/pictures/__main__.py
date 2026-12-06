@@ -791,6 +791,11 @@ def cmd_bounce_report(args) -> int:
     trained = _trained_world(blob)
     world = args.world or trained
     first = None
+    if args.state_from == "truth" and not getattr(model.fc, "state_cond", False):
+        raise SystemExit("--state-from truth needs a model that draws from the state "
+                         "(flow.state_cond)")
+    if args.state_from == "truth" and args.draws > 1:
+        raise SystemExit("--state-from truth is a one-draw check; drop --draws")
     if args.draws > 1:
         rep, first, true, drawn = draws_report(model, coder, draws=args.draws,
                                                guidance=args.guidance, steps=args.steps,
@@ -798,7 +803,8 @@ def cmd_bounce_report(args) -> int:
                                                world=world)
     else:
         rep, true, drawn = report(model, coder, guidance=args.guidance, steps=args.steps,
-                                  seed=args.seed, device=device, judge_from=jf, world=world)
+                                  seed=args.seed, device=device, judge_from=jf, world=world,
+                                  state_from=args.state_from)
     run = path.parent.name
     stem = f"bounce-{run}-step{blob.get('step')}-g{args.guidance:g}"
     if world != trained:        # a model judged in a world it never trained in
@@ -809,6 +815,8 @@ def cmd_bounce_report(args) -> int:
         stem += f"-n{args.steps}"
     if args.seed:
         stem += f"-s{args.seed}"
+    if args.state_from == "truth":
+        stem += "-truthstate"
     root = _root()
     names = gallery(true, drawn, rep, root / RESULTS / stem / "clips")
     print(f"{path} (G5b, step {blob.get('step')}): {len(rep['items'])} test clips, the first "
@@ -1137,6 +1145,10 @@ def main(argv=None) -> int:
     s.add_argument("--world", choices=("bounce", "collide", "collide-angle"), default=None,
                    help="the test clips' world; default the one the model trained in. "
                         "--world collide on a bounce model: what never seeing a collision costs")
+    s.add_argument("--state-from", choices=("head", "truth"), default="head",
+                   help="G5c, a model that draws from the state (flow.state_cond): fill its state "
+                        "tokens from its own head (the result) or from the simulator (how closely "
+                        "the drawing follows the numbers it is given; never a result)")
     s.set_defaults(fn=cmd_bounce_report)
     s = sub.add_parser("bounce-compare", help="G5b: two bounce reports, paired clip by clip")
     s.add_argument("a")

@@ -671,37 +671,57 @@ def context_latents(coder, clips: np.ndarray, fc, device="cpu") -> torch.Tensor:
 
 def draw_from(model, tokenizer, items: list[dict], *, guidance: float = 1.0, seed: int = 0,
               steps: int | None = None, device: str = "cpu", batch: int = 32,
-              phrasing: str = "canonical", states: list | None = None) -> tuple[np.ndarray, np.ndarray]:
+              phrasing: str = "canonical", states: list | None = None,
+              state_from: str = "head") -> tuple[np.ndarray, np.ndarray]:
     """Each item's true clip, and the model's: its first frames given, the rest drawn. With
-    `states` (a state-head model), the head's reading of every clip is appended to it."""
+    `states` (a state-head model), the head's reading of every clip is appended to it.
+
+    A model that draws from the state (`flow.state_cond`) is told each clip's shape count and
+    fills its state tokens from its own head; `state_from="truth"` hands it the simulator's
+    state instead, which measures how closely the drawing follows the numbers it is given
+    (the best drawing from numbers can do), never a result."""
     from .flow import draw
+    if state_from not in ("head", "truth"):
+        raise ValueError(f"state_from is head or truth, not {state_from!r}")
+    cond = getattr(model.fc, "state_cond", False)
+    if state_from == "truth" and not cond:
+        raise ValueError("only a model that draws from the state (flow.state_cond) takes one")
     true = np.stack([render_bounce(it["fact"], it["seed"]) for it in items])
     out = []
     for i in range(0, len(items), batch):
+        part = items[i:i + batch]
         ctx = context_latents(tokenizer, true[i:i + batch], model.fc, device)
-        out.append(draw(model, [phrase(it["fact"], phrasing) for it in items[i:i + batch]],
+        extra = {}
+        if cond and state_from == "truth":
+            pairs = [clip_state(it["fact"], it["seed"], model.fc.state_slots) for it in part]
+            extra["given_state"] = (torch.from_numpy(np.stack([a for a, _ in pairs])),
+                                    torch.from_numpy(np.stack([m for _, m in pairs])))
+        elif cond:
+            extra["counts"] = [it["fact"]["count"] for it in part]
+        out.append(draw(model, [phrase(it["fact"], phrasing) for it in part],
                         guidance=guidance, steps=steps, seed=seed + i, device=device,
-                        tokenizer=tokenizer, batch=batch, context=ctx, states=states))
+                        tokenizer=tokenizer, batch=batch, context=ctx, states=states, **extra))
     return true, np.concatenate(out)
 
 
 def report(model, tokenizer, *, n_seen: int = 900, n_each: int = 120, guidance: float = 1.0,
            steps: int | None = None, seed: int = 0, device: str = "cpu",
            batch: int = 32, judge_from: int | None = None,
-           world: str = "bounce") -> tuple[dict, np.ndarray, np.ndarray]:
+           world: str = "bounce", state_from: str = "head") -> tuple[dict, np.ndarray, np.ndarray]:
     """Draw the test set once and judge it from frame index `judge_from` (default: the first
     frame the model draws). Returns (report, true clips, drawn clips)."""
     given = model.fc.context_frames
     start = given if judge_from is None else judge_from
     items = test_set(n_seen, n_each, world=world)
     t0 = time.time()
-    states = [] if getattr(model, "state_head", None) is not None else None
+    states = ([] if getattr(model, "state_head", None) is not None and state_from == "head"
+              else None)
     true, drawn = draw_from(model, tokenizer, items, guidance=guidance, seed=seed, steps=steps,
-                            device=device, batch=batch, states=states)
+                            device=device, batch=batch, states=states, state_from=state_from)
     heads = torch.cat(states).numpy() if states else None
     r = score(items, drawn, true, given, start, heads=heads)
     r.update({"items": items, "guidance": guidance, "steps": steps, "seed": seed,
-              "tol": TOL, "context": given, "judged_from": start,
+              "tol": TOL, "context": given, "judged_from": start, "state_from": state_from,
               "seconds": round(time.time() - t0, 1)})
     return r, true, drawn
 

@@ -929,7 +929,11 @@ vs 30.3%; [doc 26](26-pictures.md) § A state head). The second try trains the h
 whose predicted frames are pure noise, so it has to predict: `scripts/audio.sh
 flow-collide-shapes-state0`. It worked: drawings 30.3 → 39.2% seen and 3.3 → 10.1% colliding
 within 2 px (the 60k control's level at half the steps), and on colliding clips the head's
-numbers beat its own drawings, 16.6% vs 10.1%.
+numbers beat its own drawings, 16.6% vs 10.1%. So the next run draws from them: `scripts/audio.sh
+flow-collide-shapes-cond` gives every predicted frame one token per shape holding the head's
+centre and velocity, and `bounce-report flow-collide-shapes-cond --state-from truth` shows how
+closely the drawing follows the numbers it is given ([doc 26](26-pictures.md) § Drawing from the
+numbers).
 
 **How you know G2 worked:** first run, 56 minutes on the card: 99% of seen captions and 100% of
 the never-seen purple triangles drawn right, against 89% / 70% for the best G1, no copies.
