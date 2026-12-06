@@ -75,4 +75,7 @@ The head reached 0.65 px on validation and scored 0.3% in the report, because it
 those frames are pure noise) instead of predicting them. A loss that can be met by reading the
 answer from the input will be met that way. See [doc 26](docs/26-pictures.md) § A state head.
 The second try (`flow-collide-shapes-state0`) trains the head only on the quarter of each batch
-whose predicted frames are pure noise, and reads it at the sampler's first step.
+whose predicted frames are pure noise, and reads it at the sampler's first step. It worked
+(2026-12-06): drawings 30.3 → 39.2% seen and 3.3 → 10.1% colliding, and on colliding clips the
+head's own numbers (16.6%) beat its drawings. Closing the leak is what turned the same head from
+harmful into useful.

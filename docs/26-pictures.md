@@ -2000,7 +2000,7 @@ Both point at the same change for a second try: train the head only where it can
 clips of a batch whose predicted frames are given at t = 0 (pure noise) and read it at the
 sampler's first step, with a weight small enough that the clip stops binding.
 
-**Second try (built 2026-12-05, queued for the 12-06 night window).** One more key,
+**Second try (built 2026-12-05, run the 12-06 night window; measured below).** One more key,
 `flow.state_t0`: the share of each batch put at t = 0, and the only rows the state loss reads.
 `configs/flow-collide-shapes-state0.yaml` is the control with two keys changed (a test pins
 them): `state_weight: 0.1`, `state_t0: 0.25`.
@@ -2036,6 +2036,32 @@ scripts/audio.sh flow-collide-shapes-state0
 python -m aksharallm.pictures bounce-report flow-collide-shapes-state0 --device cuda
 python -m aksharallm.pictures bounce-compare <its report> <its report> --b-head
 ```
+
+**Measured: the second try (2026-12-06, 30k steps, night window).** It worked where the first
+failed. Same 1,140 test clips, paired, within 2 px in every judged frame:
+
+| | control | first try | **second try (drawings)** | its state head |
+|---|---|---|---|---|
+| seen | 30.3% | 0.2% | **39.2%** | 36.4% |
+| seen, colliding | 3.3% | 0.0% | **10.1%** | **16.6%** |
+| held out: purple triangles | 28.3% | 0.0% | 30.0% | 19.2% |
+| held out: triangles colliding | 1.7% | 0.0% | 0.8% | 0.8% |
+| follows the collision (seen) | 94.4% | | 98.4% | |
+
+* **Against the control:** seen 99-19 (p 3e-14), colliding 42-5 (p 2e-8). At 30k steps this
+  matches the 60k control (38.3% seen) and beats it on colliding clips (6.9%). Held-out shapes
+  did not move (purple triangles 6-4, p 0.75).
+* **The head beats its own drawings on colliding clips**, 16.6% vs 10.1% (56-20, p 4e-5), and
+  is behind them on seen clips overall (82-107, p 0.08) and on purple triangles (3-16, p 0.004).
+  The physics after contact sits in the model's numbers better than in its pictures.
+* **Training was healthy:** grad norm ~0.37 over the last 50 logged steps (control 0.21, first try
+  5.2), so the clip no longer binds; val 0.157 vs the control's 0.131 (the t = 0 rows take a
+  quarter of the velocity's batch), `val_state` 0.025.
+* **Reading:** once the head cannot read the answer, predicting positions and velocities as
+  numbers teaches the shared transformer the dynamics, and the drawings improve with it. The
+  from-pixels ceiling (75% colliding) is still far away. Next levers: draw from the head's
+  numbers (condition each frame on the predicted state), average draws on top of this model, or
+  run it longer.
 
 ## Traps to keep
 

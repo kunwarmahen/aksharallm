@@ -750,7 +750,8 @@ def _print_bounce(rep: dict) -> None:
         print("  (follows = after a collision, drawn shapes closer to the physics than to passing "
               f"through each other, in frames where the two differ by >= 3 px)")
     if head:
-        print("  (state head = the model's own head, read at the middle of its drawing path: every "
+        print("  (state head = the model's own head, read halfway along its drawing path, or at its first step "
+              "if trained with state_t0: every "
               f"shape's centre within {rep['tol']:g} px in every judged frame, nothing drawn)")
     print(f"  (all = right count/colour/shape in all {8 - rep.get('judged_from', 2)} judged frames AND every "
           f"shape within {rep['tol']:g} px of the physics)")
