@@ -505,7 +505,8 @@ def main(argv=None) -> int:
             break
 
     save(ckpt_last, step, optimizer=opt.state_dict())
-    val = evaluate(model, val_ds, device, cfg.train.batch_size, cfg.train.eval_batches, amp)
+    val = evaluate(model, val_ds, device, cfg.train.batch_size, cfg.train.eval_batches, amp,
+                   states)
     if val < best:
         best = val
         save(out_dir / "ckpt_best.pt", step)

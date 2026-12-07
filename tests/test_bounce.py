@@ -907,3 +907,21 @@ def test_the_sampler_draws_from_the_head_read_once_at_t0(monkeypatch):
              given_state=(truth, torch.tensor([[True, True, False]] * 2)))
     assert len(calls) == 2 and not any(c[1] for c in calls)
     assert torch.allclose(calls[0][2][0], F.state_units(truth)[:, 3:])
+
+
+def test_every_validation_in_the_flow_trainer_is_handed_the_states():
+    """The cond run's first night died at the run's END: the final `evaluate` was called
+    without `states`, which a state_cond model cannot validate without. The periodic call
+    had them, so a smoke test that stopped before the end never saw it."""
+    import ast
+    from pathlib import Path
+    src = Path("aksharallm/pictures/train_flow.py").read_text()
+    main = next(n for n in ast.walk(ast.parse(src))
+                if isinstance(n, ast.FunctionDef) and n.name == "main")
+    calls = [n for n in ast.walk(main) if isinstance(n, ast.Call)
+             and getattr(n.func, "id", None) == "evaluate"]
+    assert len(calls) >= 2
+    for c in calls:
+        names = [a.id for a in c.args if isinstance(a, ast.Name)]
+        assert "states" in names or any(k.arg == "states" for k in c.keywords), \
+            f"evaluate() at line {c.lineno} is not given the states"
