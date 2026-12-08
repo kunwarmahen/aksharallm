@@ -329,6 +329,62 @@ def state_pixels(units: torch.Tensor) -> torch.Tensor:
     return out
 
 
+#: read k > 0 of the head (`head_reads`) draws its pure-noise future from a generator seeded
+#: `seed + READ_SEED`, so read 0 uses the drawing's own noise and one read is the old sampler
+READ_SEED = 7_919
+
+
+def align_reads(reads: torch.Tensor, counts) -> torch.Tensor:
+    """K readings of the head, `(K, B, T, S, D)`, averaged into one `(B, T, S, D)`. The head's
+    slot order is arbitrary (its loss takes the best assignment), so two readings of the same
+    clip may hold the same shape in different slots: every reading k > 0 is first matched to
+    reading 0, one assignment for the whole clip (as in `state_loss`), and only among the first
+    `counts[b]` slots (the ones a reader believes; an empty slot is never swapped into them).
+    Matched to reading 0, never to the truth, which would leak where the answer is."""
+    import itertools
+    K, B, T, S, D = reads.shape
+    ref = reads[0]
+    n = torch.as_tensor(list(counts), device=reads.device).view(B)
+    real = torch.arange(S, device=reads.device)[None] < n[:, None]          # (B, S)
+    perms = list(itertools.permutations(range(S)))
+    out = [ref]
+    for k in range(1, K):
+        r = reads[k]
+        costs = []
+        for p in perms:
+            pt = torch.tensor(p, device=reads.device)
+            c = ((((r[:, :, list(p)] - ref) ** 2).sum(-1).sum(1)) * real).sum(1)
+            bad = (real & (pt[None] >= n[:, None])).any(1)                    # real <- empty
+            costs.append(torch.where(bad, torch.full_like(c, float("inf")), c))
+        idx = torch.tensor(perms, device=reads.device)[torch.stack(costs, 1).argmin(1)]
+        out.append(torch.gather(r, 2, idx[:, None, :, None].expand(B, T, S, D)))
+    return torch.stack(out).mean(0)
+
+
+def read_head(model, x: torch.Tensor, words, counts=None, reads: int = 1,
+              seed: int = 0) -> torch.Tensor:
+    """A `state_t0` model's head, read at t = 0 (`(B, T, S, 4)` in `state_units`). Reading 0
+    sees `x` as the sampler holds it; with `reads` > 1, every further reading sees the same
+    given frames with fresh pure noise in the predicted ones, and the readings are averaged
+    slot by slot (`align_reads`, which needs each clip's shape count). The head answers from
+    the given frames only, so the noise it sees is the only thing that differs between reads:
+    averaging removes what that noise adds, as averaging several draws did for the drawings."""
+    B, c = x.shape[0], model.fc.context_frames
+    t = torch.zeros(B, device=x.device)
+    st = model(x, t, words, want_state=True)[1].float()
+    if reads <= 1:
+        return st
+    if counts is None:
+        raise ValueError("averaging head readings needs each clip's shape count (counts=)")
+    g = torch.Generator().manual_seed(seed + READ_SEED)
+    all_ = [st]
+    for _ in range(reads - 1):
+        xk = x.clone()
+        xk[:, c:] = torch.randn(xk[:, c:].shape, generator=g).to(x.device, x.dtype)
+        all_.append(model(xk, t, words, want_state=True)[1].float())
+    return align_reads(torch.stack(all_), counts)
+
+
 def state_loss(pred: torch.Tensor, true: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
     """Squared error between the head's `(B, T, S, 4)` and the simulator's state (both in
     `state_units`), over the shapes that exist (`mask`, `(B, S)`, true for the first `count`
@@ -441,7 +497,7 @@ def noisy_cond(fc, state: tuple, k: int, gen: torch.Generator | None, device,
 def sample(model, captions: list[str], *, steps: int | None = None, guidance: float = 1.0,
            seed: int = 0, device: str = "cpu", context: torch.Tensor | None = None,
            states: list | None = None, counts: list[int] | None = None,
-           given_state: tuple | None = None) -> torch.Tensor:
+           given_state: tuple | None = None, head_reads: int = 1) -> torch.Tensor:
     """Captions -> `(B, 3, H, W)` pictures in [-1, 1], by Euler steps from noise. Seeded, so
     the same call draws the same pictures (what makes two settings pairable). A prediction
     model (G5b) is handed its first frames as `context` and they are held fixed throughout.
@@ -455,7 +511,11 @@ def sample(model, captions: list[str], *, steps: int | None = None, guidance: fl
     tokens reads the head (exactly as it was trained), the first `counts[i]` slots of clip i
     are filled with it, and every step is then conditioned on them. `given_state` =
     `(state_pixels (B, T, S, 4), present (B, S))` replaces the head's reading (the truth, to
-    measure how closely the drawing follows the numbers it is given)."""
+    measure how closely the drawing follows the numbers it is given).
+
+    `head_reads` > 1 (a `state_t0` model, with `counts`): the head is read that many times at
+    t = 0, each with fresh noise in the predicted frames, and the readings averaged
+    (`read_head`); a `state_cond` model then draws from the average. 1 = the single reading."""
     fc = model.fc
     steps = steps or fc.sample_steps
     B = len(captions)
@@ -479,7 +539,13 @@ def sample(model, captions: list[str], *, steps: int | None = None, guidance: fl
     # where the predicted frames are still pure noise
     read_at = ((0 if getattr(fc, "state_t0", 0.0) > 0 else steps // 2)
                if states is not None and getattr(model, "state_head", None) is not None else -1)
+    if head_reads > 1 and not (getattr(model, "state_head", None) is not None
+                               and getattr(fc, "state_t0", 0.0) > 0):
+        raise ValueError("head_reads > 1 needs a model whose head is read at t = 0 (state_t0)")
     extra, extra2 = {}, {}
+    if head_reads > 1 and read_at == 0 and not getattr(fc, "state_cond", False):
+        states.append(state_pixels(read_head(model, x, words, counts, head_reads, seed)).cpu())
+        read_at = -1                          # read (and averaged) once, here
     if getattr(fc, "state_cond", False):
         c0 = fc.context_frames
         if given_state is not None:
@@ -488,9 +554,9 @@ def sample(model, captions: list[str], *, steps: int | None = None, guidance: fl
         else:
             if counts is None:
                 raise ValueError("a state_cond model needs each clip's shape count (counts=)")
-            _, st = model(x, torch.zeros(B, device=device), words, want_state=True)
+            st = read_head(model, x, words, counts, head_reads, seed)
             if states is not None:
-                states.append(state_pixels(st.float()).cpu())
+                states.append(state_pixels(st).cpu())
             st = st[:, c0:].float()
             present = torch.arange(fc.state_slots)[None] < torch.tensor(counts)[:, None]
         present = present[:, None, :].expand(B, st.shape[1], -1).to(device)
@@ -525,7 +591,7 @@ def draw(model, captions: list[str], *, guidance: float = 1.0, steps: int | None
          seed: int = 0, device: str = "cpu", batch: int = 64, tokenizer=None,
          snap: bool | None = None, context: torch.Tensor | None = None,
          states: list | None = None, counts: list[int] | None = None,
-         given_state: tuple | None = None) -> np.ndarray:
+         given_state: tuple | None = None, head_reads: int = 1) -> np.ndarray:
     """Captions -> `(B, 64, 64, 3)` uint8 pictures (`(B, T, 64, 64, 3)` clips for G5). A G3 model (`space: latent`) draws a
     normalised latent, which is mapped back with the saved statistics and decoded by
     `tokenizer`'s decoder (the tokenizer that wrote the latents)."""
@@ -541,7 +607,7 @@ def draw(model, captions: list[str], *, guidance: float = 1.0, steps: int | None
                    context=None if context is None else context[i:i + batch], states=states,
                    counts=None if counts is None else counts[i:i + batch],
                    given_state=None if given_state is None else
-                   tuple(g[i:i + batch] for g in given_state))
+                   tuple(g[i:i + batch] for g in given_state), head_reads=head_reads)
         if fc.space == "latent":
             if tokenizer is None or fc.latent_mean is None:
                 raise ValueError("a latent (G3) model needs its tokenizer and saved statistics "

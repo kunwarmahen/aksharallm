@@ -794,12 +794,12 @@ def test_a_state_t0_model_is_read_at_the_first_step_and_validated_like_the_contr
 
 # ---- G5c, drawing from the numbers: the state tokens ------------------------------------
 
-def _tiny_cond():
+def _tiny_cond(cond=True):
     from aksharallm.pictures.flow import FlowConfig, FlowModel
     torch.manual_seed(0)
     fc = FlowConfig(space="latent", image_size=4, channels=2, patch=1, frames=FRAMES,
                     context_frames=3, d_model=32, n_layers=1, n_heads=2, state_weight=0.1,
-                    state_t0=0.25, state_cond=True)
+                    state_t0=0.25, state_cond=cond)
     m = FlowModel(fc)
     with torch.no_grad():            # a non-zero head and readout, so every path can be seen
         for p in m.parameters():
@@ -925,3 +925,70 @@ def test_every_validation_in_the_flow_trainer_is_handed_the_states():
         names = [a.id for a in c.args if isinstance(a, ast.Name)]
         assert "states" in names or any(k.arg == "states" for k in c.keywords), \
             f"evaluate() at line {c.lineno} is not given the states"
+
+
+def test_head_readings_are_matched_slot_by_slot_before_they_are_averaged():
+    """The head's slot order is arbitrary, so two readings of one clip can hold the same shape
+    in different slots: averaging them unmatched blends two shapes into a point between them.
+    And only the first `count` slots are matched: an empty slot is never swapped into them."""
+    from aksharallm.pictures.flow import align_reads
+    g = torch.Generator().manual_seed(0)
+    T, S = 5, 3
+    ref = torch.randn(2, T, S, 4, generator=g) * 3
+    r1 = ref[:, :, [1, 0, 2]] + 0.01 * torch.randn(2, T, S, 4, generator=g)
+    r2 = ref[:, :, [0, 1, 2]] + 0.01 * torch.randn(2, T, S, 4, generator=g)
+    r1[1] = ref[1][:, [2, 1, 0]]          # clip 1: all three swapped about
+    out = align_reads(torch.stack([ref, r1, r2]), [3, 3])
+    assert torch.allclose(out, ref, atol=0.05)
+    # a clip of two shapes: reading 1 holds shape B in its EMPTY slot 2 and junk in slot 0;
+    # matching may only reorder slots 0 and 1, so B never comes back
+    A, B, Z, X = (torch.full((T, 4), v) for v in (1.0, 2.0, 9.0, 0.0))
+    ref2 = torch.stack([A, B, X], 1)[None]
+    r = torch.stack([Z, A, B], 1)[None]
+    out = align_reads(torch.stack([ref2, r]), [2])
+    assert torch.allclose(out[0, :, 0], (A + A) / 2) and torch.allclose(out[0, :, 1], (B + Z) / 2)
+
+
+def test_several_head_readings_see_the_given_frames_and_fresh_noise(monkeypatch):
+    from aksharallm.pictures import flow as F
+    m = _tiny_cond().eval()
+    calls, real = [], m.forward
+
+    def spy(x, t, w, want_state=False, cond=None):
+        out = real(x, t, w, want_state, cond)
+        calls.append((x.clone(), float(t[0]), want_state, cond, out[1] if want_state else None))
+        return out
+    monkeypatch.setattr(m, "forward", spy)
+    ctx = torch.randn(2, 3, 2, 4, 4)
+    caps, counts = ["two red circles", "three red circles"], [2, 3]
+    F.sample(m, caps, steps=3, seed=1, context=ctx, counts=counts)
+    one = [c[0] for c in calls]
+    calls.clear()
+    states = []
+    F.sample(m, caps, steps=3, seed=1, context=ctx, states=states, counts=counts, head_reads=4)
+    reads, steps = calls[:4], calls[4:]
+    assert all(r[1] == 0.0 and r[2] and r[3] is None for r in reads) and len(steps) == 3
+    assert torch.equal(reads[0][0], one[0])                       # reading 0: the drawing's noise
+    for r in reads[1:]:
+        assert torch.equal(r[0][:, :3], reads[0][0][:, :3])       # the same given frames
+        assert not torch.allclose(r[0][:, 3:], reads[0][0][:, 3:])  # fresh noise in the future
+    avg = F.align_reads(torch.stack([r[4].float() for r in reads]), counts)
+    assert torch.allclose(steps[0][3][0], avg[:, 3:])             # drawn from the average
+    assert torch.allclose(states[0], F.state_pixels(avg))
+    assert not torch.allclose(avg, reads[0][4].float())
+
+
+def test_a_head_that_only_watches_gets_its_readings_averaged_without_changing_the_drawing():
+    from aksharallm.pictures import flow as F
+    m = _tiny_cond(cond=False).eval()
+    ctx = torch.randn(2, 3, 2, 4, 4)
+    caps, counts = ["two red circles", "three red circles"], [2, 3]
+    s1, s4 = [], []
+    with torch.no_grad():
+        x1 = F.sample(m, caps, steps=3, seed=1, context=ctx, states=s1)
+        x4 = F.sample(m, caps, steps=3, seed=1, context=ctx, states=s4, counts=counts, head_reads=4)
+    assert torch.equal(x1, x4) and len(s1) == len(s4) == 1
+    assert not torch.allclose(s1[0], s4[0])
+    with pytest.raises(ValueError, match="state_t0"):
+        m.fc.state_t0 = 0.0
+        F.sample(m, caps, steps=3, seed=1, context=ctx, states=[], counts=counts, head_reads=4)

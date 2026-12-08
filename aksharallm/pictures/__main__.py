@@ -796,6 +796,13 @@ def cmd_bounce_report(args) -> int:
                          "(flow.state_cond)")
     if args.state_from == "truth" and args.draws > 1:
         raise SystemExit("--state-from truth is a one-draw check; drop --draws")
+    if args.head_reads > 1:
+        if not (getattr(model, "state_head", None) is not None
+                and getattr(model.fc, "state_t0", 0.0) > 0):
+            raise SystemExit("--head-reads needs a model whose head is read at t = 0 "
+                             "(flow.state_t0)")
+        if args.state_from == "truth" or args.draws > 1:
+            raise SystemExit("--head-reads goes with one draw from the model's own head")
     if args.draws > 1:
         rep, first, true, drawn = draws_report(model, coder, draws=args.draws,
                                                guidance=args.guidance, steps=args.steps,
@@ -804,7 +811,7 @@ def cmd_bounce_report(args) -> int:
     else:
         rep, true, drawn = report(model, coder, guidance=args.guidance, steps=args.steps,
                                   seed=args.seed, device=device, judge_from=jf, world=world,
-                                  state_from=args.state_from)
+                                  state_from=args.state_from, head_reads=args.head_reads)
     run = path.parent.name
     stem = f"bounce-{run}-step{blob.get('step')}-g{args.guidance:g}"
     if world != trained:        # a model judged in a world it never trained in
@@ -817,6 +824,8 @@ def cmd_bounce_report(args) -> int:
         stem += f"-s{args.seed}"
     if args.state_from == "truth":
         stem += "-truthstate"
+    if args.head_reads > 1:
+        stem += f"-reads{args.head_reads}"
     root = _root()
     names = gallery(true, drawn, rep, root / RESULTS / stem / "clips")
     print(f"{path} (G5b, step {blob.get('step')}): {len(rep['items'])} test clips, the first "
@@ -1149,6 +1158,10 @@ def main(argv=None) -> int:
                    help="G5c, a model that draws from the state (flow.state_cond): fill its state "
                         "tokens from its own head (the result) or from the simulator (how closely "
                         "the drawing follows the numbers it is given; never a result)")
+    s.add_argument("--head-reads", type=int, default=1, metavar="K",
+                   help="G5c, a state_t0 model: read its head K times at t = 0, each with fresh "
+                        "noise in the predicted frames, and average the readings slot by slot; "
+                        "a model that draws from the state draws from the average")
     s.set_defaults(fn=cmd_bounce_report)
     s = sub.add_parser("bounce-compare", help="G5b: two bounce reports, paired clip by clip")
     s.add_argument("a")

@@ -672,14 +672,16 @@ def context_latents(coder, clips: np.ndarray, fc, device="cpu") -> torch.Tensor:
 def draw_from(model, tokenizer, items: list[dict], *, guidance: float = 1.0, seed: int = 0,
               steps: int | None = None, device: str = "cpu", batch: int = 32,
               phrasing: str = "canonical", states: list | None = None,
-              state_from: str = "head") -> tuple[np.ndarray, np.ndarray]:
+              state_from: str = "head", head_reads: int = 1) -> tuple[np.ndarray, np.ndarray]:
     """Each item's true clip, and the model's: its first frames given, the rest drawn. With
     `states` (a state-head model), the head's reading of every clip is appended to it.
 
     A model that draws from the state (`flow.state_cond`) is told each clip's shape count and
     fills its state tokens from its own head; `state_from="truth"` hands it the simulator's
     state instead, which measures how closely the drawing follows the numbers it is given
-    (the best drawing from numbers can do), never a result."""
+    (the best drawing from numbers can do), never a result. `head_reads` > 1 averages that
+    many readings of a `state_t0` head (`flow.read_head`); a state_cond model draws from the
+    average."""
     from .flow import draw
     if state_from not in ("head", "truth"):
         raise ValueError(f"state_from is head or truth, not {state_from!r}")
@@ -696,8 +698,10 @@ def draw_from(model, tokenizer, items: list[dict], *, guidance: float = 1.0, see
             pairs = [clip_state(it["fact"], it["seed"], model.fc.state_slots) for it in part]
             extra["given_state"] = (torch.from_numpy(np.stack([a for a, _ in pairs])),
                                     torch.from_numpy(np.stack([m for _, m in pairs])))
-        elif cond:
+        elif cond or head_reads > 1:
             extra["counts"] = [it["fact"]["count"] for it in part]
+        if head_reads > 1:
+            extra["head_reads"] = head_reads
         out.append(draw(model, [phrase(it["fact"], phrasing) for it in part],
                         guidance=guidance, steps=steps, seed=seed + i, device=device,
                         tokenizer=tokenizer, batch=batch, context=ctx, states=states, **extra))
@@ -707,7 +711,8 @@ def draw_from(model, tokenizer, items: list[dict], *, guidance: float = 1.0, see
 def report(model, tokenizer, *, n_seen: int = 900, n_each: int = 120, guidance: float = 1.0,
            steps: int | None = None, seed: int = 0, device: str = "cpu",
            batch: int = 32, judge_from: int | None = None,
-           world: str = "bounce", state_from: str = "head") -> tuple[dict, np.ndarray, np.ndarray]:
+           world: str = "bounce", state_from: str = "head",
+           head_reads: int = 1) -> tuple[dict, np.ndarray, np.ndarray]:
     """Draw the test set once and judge it from frame index `judge_from` (default: the first
     frame the model draws). Returns (report, true clips, drawn clips)."""
     given = model.fc.context_frames
@@ -717,12 +722,13 @@ def report(model, tokenizer, *, n_seen: int = 900, n_each: int = 120, guidance: 
     states = ([] if getattr(model, "state_head", None) is not None and state_from == "head"
               else None)
     true, drawn = draw_from(model, tokenizer, items, guidance=guidance, seed=seed, steps=steps,
-                            device=device, batch=batch, states=states, state_from=state_from)
+                            device=device, batch=batch, states=states, state_from=state_from,
+                            head_reads=head_reads)
     heads = torch.cat(states).numpy() if states else None
     r = score(items, drawn, true, given, start, heads=heads)
     r.update({"items": items, "guidance": guidance, "steps": steps, "seed": seed,
               "tol": TOL, "context": given, "judged_from": start, "state_from": state_from,
-              "seconds": round(time.time() - t0, 1)})
+              "head_reads": head_reads, "seconds": round(time.time() - t0, 1)})
     return r, true, drawn
 
 
