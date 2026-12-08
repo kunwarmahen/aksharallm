@@ -933,7 +933,9 @@ numbers beat its own drawings, 16.6% vs 10.1%. So the next run draws from them: 
 flow-collide-shapes-cond` gives every predicted frame one token per shape holding the head's
 centre and velocity, and `bounce-report flow-collide-shapes-cond --state-from truth` shows how
 closely the drawing follows the numbers it is given ([doc 26](26-pictures.md) § Drawing from the
-numbers).
+numbers). Measured 2026-12-07: the drawings follow the head (colliding 12.1% drawn, 13.7% from its
+numbers; 66.4% when handed the true numbers), but the head was no better than state0's, so the
+next thing to improve is the head itself.
 
 **How you know G2 worked:** first run, 56 minutes on the card: 99% of seen captions and 100% of
 the never-seen purple triangles drawn right, against 89% / 70% for the best G1, no copies.

@@ -2063,7 +2063,7 @@ failed. Same 1,140 test clips, paired, within 2 px in every judged frame:
   numbers (condition each frame on the predicted state), average draws on top of this model, or
   run it longer.
 
-### Drawing from the numbers (built 2026-12-06, queued for the 12-07 night window)
+### Drawing from the numbers (built 2026-12-06, run by day 2026-12-07)
 
 The second head's numbers were right on more colliding clips than the drawings made from the
 same forward pass. So the next run draws *from* them: `configs/flow-collide-shapes-cond.yaml` is
@@ -2107,6 +2107,42 @@ python -m aksharallm.pictures bounce-report flow-collide-shapes-cond --device cu
 python -m aksharallm.pictures bounce-report flow-collide-shapes-cond --state-from truth --device cuda
 python -m aksharallm.pictures bounce-compare <state0 report> <its report> [--a-head]
 ```
+
+#### Measured: the drawing follows the numbers, and the head is now the whole problem
+
+30,000 steps in 3 h 05 min (0.37 s/step, ~15 GB), run by day on 2026-12-07 after the first
+night's launch died in the smoke test (the trainer's final validation was not handed the states;
+fixed, and a test now reads every `evaluate` call). Gradient norm ~0.37 and the head's val
+0.025, both state0's. Same 1,140 clips, within 2 px in all five judged frames, paired:
+
+| | control | state0 drawings | state0 head | **cond drawings** | cond head | cond, **true** numbers |
+|---|---|---|---|---|---|---|
+| seen | 30.3% | 39.2% | 36.4% | **38.3%** | 31.8% | 77.9% |
+| colliding | 3.3% | 10.1% | 16.6% | **12.1%** | 13.7% | 66.4% |
+| apart | | | | 79.0% | 59.8% | 95.8% |
+| purple triangles | 28.3% | 30.0% | 19.2% | **27.5%** | 20.0% | 45.8% |
+| triangles colliding | 1.7% | 0.8% | 0.8% | **1.7%** | 0.8% | 13.3% |
+
+* **Against the control** it is as good as state0 was: colliding 3.3 → 12.1% (52–4, p 1e-11),
+  seen 30.3 → 38.3% (105–33, p 6e-10).
+* **Against state0's drawings, no real gain**: colliding 10.1 → 12.1% (29–18, p 0.14), seen
+  39.2 → 38.3% (p 0.49). It did **not** reach state0's head: colliding 16.6 vs 12.1% (52–27,
+  p 0.007 the other way).
+* **The drawings now follow their own head**: colliding 12.1% drawn vs 13.7% from its numbers
+  (p 0.35), where state0's drawings trailed its head by 6.5 points. The mechanism works; this
+  run's head simply came out weaker than state0's (13.7 vs 16.6% colliding), so there was less
+  to follow. One seed each: a 3-point difference between two heads is within what a reseed moves.
+* **Given the true numbers** (`--state-from truth`, an oracle, never a result) the same model
+  draws 66.4% of colliding clips within 2 px and **100% within 4 px**, against the from-pixels
+  physics' 74.8%; held-out triangles colliding go 1.7 → 13.3% and follow the collision on 95% of
+  frames. The drawing is no longer the limit.
+
+**So the open problem has moved into the head**: its numbers are right on 13.7% of colliding
+clips where the same frames hold the answer for 74.8% (the from-pixels physics). The drawing
+can turn good numbers into a good clip; what it cannot do is get them. Levers left: a head that
+reads the given frames more directly (e.g. regressing the given frames' own centres first, then
+rolling them forward), averaging several head reads (the bias/noise result says single draws
+carry ~40% noise), or training the head longer than the drawing.
 
 ## Traps to keep
 
@@ -2283,7 +2319,8 @@ that made the clean code fail once. Drawing from the numbers adds four (48): the
 tokens are a set, reach the velocity, and an empty slot carries nothing; the head's t = 0 rows
 are handed empty tokens and the rest the noisy state (validation: the exact state); the sampler
 reads the head once at t = 0 with empty tokens and conditions every step on its first `count`
-slots, or on a given truth. Seven mutants red.
+slots, or on a given truth. Seven mutants red. One more (49) after the first launch died at the
+run's final validation: every `evaluate` call in `train_flow.main` must be handed the states.
 
 G4b adds `tests/test_clip.py` (13): the reader on every scene and on a wrong size and place,
 a corpus that never draws its held-out combinations, scene captions round-tripping while shapes

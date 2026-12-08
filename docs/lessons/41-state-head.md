@@ -80,4 +80,6 @@ whose predicted frames are pure noise, and reads it at the sampler's first step.
 head's own numbers (16.6%) beat its drawings. Closing the leak is what turned the same head from
 harmful into useful. The next run (`flow-collide-shapes-cond`) feeds the head's numbers back
 as tokens the drawing is made from, and keeps them empty on the head's own rows for the same
-reason: a head handed its answer copies it.
+reason: a head handed its answer copies it. Measured (2026-12-07): the drawings now track the
+head (colliding 12.1% drawn, 13.7% from its numbers) and, given the true numbers, reach 66.4%;
+the head itself is what is left to improve.
