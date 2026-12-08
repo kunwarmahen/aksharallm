@@ -397,7 +397,35 @@ function loadBounce(res) {
     ? 'The collide corpus is not written yet: World collide, then Write the corpus (~10 min).'
     : c.latents ? 'data/vision/collide48k and its latents are ready.'
       : 'data/vision/collide48k is written; its latents are made when the run starts.');
+  loadRollouts(res);
   return showBounceReport($('#pc-bounce-report').value || null);
+}
+
+// G5c find then carry forward: the latest rollout-check, and the runs a report can draw from
+function loadRollouts(res) {
+  const runs = res.rollouts || [];
+  const opts = runs.map((r) => `<option value="${escHtml(r.run)}">${escHtml(r.run)}</option>`).join('');
+  const keep = $('#pc-rollout').value;
+  $('#pc-rollout').innerHTML = opts;
+  if (keep && runs.some((r) => r.run === keep)) $('#pc-rollout').value = keep;
+  $('#pc-rollout-check').disabled = !runs.length;
+  const keepS = $('#pc-bounce-from-state').value;
+  $('#pc-bounce-from-state').innerHTML = '<option value="">its own head</option>'
+    + runs.map((r) => `<option value="${escHtml(r.run)}">rollout ${escHtml(r.run)}</option>`).join('');
+  if (keepS && runs.some((r) => r.run === keepS)) $('#pc-bounce-from-state').value = keepS;
+  const chk = (res.rollout_checks || [])[0];
+  if (!chk) {
+    $('#pc-rollout-table').innerHTML = '<tr><td>No rollout scored yet: train one '
+      + '(<code>python -m aksharallm.pictures.train_rollout configs/rollout-collide-sub.yaml</code>), '
+      + 'then Score each half.</td></tr>';
+    return;
+  }
+  const cols = ['truth+exact', 'reader+exact', 'truth+learned', 'reader+learned', 'state head']
+    .filter((k) => Object.values(chk.rows).some((r) => r[k] !== undefined));
+  $('#pc-rollout-table').innerHTML = `<caption>${escHtml(chk.run)}: within 2 px in every predicted frame, numbers only</caption>`
+    + '<tr><th></th><th>n</th><th>given px</th>' + cols.map((k) => `<th>${escHtml(k)}</th>`).join('') + '</tr>'
+    + Object.entries(chk.rows).map(([g, r]) => `<tr><td>${escHtml(g)}</td><td>${fmt.int(r.n)}</td>`
+      + `<td>${r.given_px_median.toFixed(2)}</td>` + cols.map((k) => `<td>${pct(r[k])}</td>`).join('') + '</tr>').join('');
 }
 
 function loadVideo(res) {
@@ -585,7 +613,9 @@ registerTab('pictures', {
       judge_from: Number($('#pc-bounce-from').value) || null,
       world: $('#pc-bounce-world').value || null,
       draws: Number($('#pc-bounce-draws').value) || 1,
+      rollout: $('#pc-bounce-from-state').value || null,
     });
+    $('#pc-rollout-check').onclick = () => pc.job.start({ kind: 'rollout-check', rollout: $('#pc-rollout').value });
     $('#pc-bounces').onclick = () => pc.job.start({ kind: 'bounces', world: $('#pc-bounce-world').value || 'bounce' });
     $('#pc-bounce-read').onclick = () => pc.job.start({ kind: 'bounce-read', world: $('#pc-bounce-world').value || 'bounce', through: 'checkpoints/ae-shapes/ckpt_best.pt' });
     await load().catch((e) => flash(`pictures: ${e.message}`, 'error'));

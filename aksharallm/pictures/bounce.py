@@ -672,7 +672,8 @@ def context_latents(coder, clips: np.ndarray, fc, device="cpu") -> torch.Tensor:
 def draw_from(model, tokenizer, items: list[dict], *, guidance: float = 1.0, seed: int = 0,
               steps: int | None = None, device: str = "cpu", batch: int = 32,
               phrasing: str = "canonical", states: list | None = None,
-              state_from: str = "head", head_reads: int = 1) -> tuple[np.ndarray, np.ndarray]:
+              state_from: str = "head", head_reads: int = 1,
+              given_states: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
     """Each item's true clip, and the model's: its first frames given, the rest drawn. With
     `states` (a state-head model), the head's reading of every clip is appended to it.
 
@@ -681,12 +682,16 @@ def draw_from(model, tokenizer, items: list[dict], *, guidance: float = 1.0, see
     state instead, which measures how closely the drawing follows the numbers it is given
     (the best drawing from numbers can do), never a result. `head_reads` > 1 averages that
     many readings of a `state_t0` head (`flow.read_head`); a state_cond model draws from the
-    average."""
+    average. `state_from="rollout"` fills the tokens from `given_states` (`(N, FRAMES, S, 4)`
+    pixels, made by `rollout.carry_forward`: the shape reader on the given frames, rolled on
+    by the learned dynamics)."""
     from .flow import draw
-    if state_from not in ("head", "truth"):
-        raise ValueError(f"state_from is head or truth, not {state_from!r}")
+    if state_from not in ("head", "truth", "rollout"):
+        raise ValueError(f"state_from is head, truth or rollout, not {state_from!r}")
+    if state_from == "rollout" and given_states is None:
+        raise ValueError("state_from='rollout' draws from given_states (rollout.carry_forward)")
     cond = getattr(model.fc, "state_cond", False)
-    if state_from == "truth" and not cond:
+    if state_from != "head" and not cond:
         raise ValueError("only a model that draws from the state (flow.state_cond) takes one")
     true = np.stack([render_bounce(it["fact"], it["seed"]) for it in items])
     out = []
@@ -698,6 +703,11 @@ def draw_from(model, tokenizer, items: list[dict], *, guidance: float = 1.0, see
             pairs = [clip_state(it["fact"], it["seed"], model.fc.state_slots) for it in part]
             extra["given_state"] = (torch.from_numpy(np.stack([a for a, _ in pairs])),
                                     torch.from_numpy(np.stack([m for _, m in pairs])))
+        elif cond and state_from == "rollout":
+            S = model.fc.state_slots
+            extra["given_state"] = (
+                torch.from_numpy(np.asarray(given_states[i:i + batch], dtype=np.float32)),
+                torch.from_numpy(np.stack([np.arange(S) < it["fact"]["count"] for it in part])))
         elif cond or head_reads > 1:
             extra["counts"] = [it["fact"]["count"] for it in part]
         if head_reads > 1:
@@ -712,7 +722,7 @@ def report(model, tokenizer, *, n_seen: int = 900, n_each: int = 120, guidance: 
            steps: int | None = None, seed: int = 0, device: str = "cpu",
            batch: int = 32, judge_from: int | None = None,
            world: str = "bounce", state_from: str = "head",
-           head_reads: int = 1) -> tuple[dict, np.ndarray, np.ndarray]:
+           head_reads: int = 1, rollout: tuple | None = None) -> tuple[dict, np.ndarray, np.ndarray]:
     """Draw the test set once and judge it from frame index `judge_from` (default: the first
     frame the model draws). Returns (report, true clips, drawn clips)."""
     given = model.fc.context_frames
@@ -721,10 +731,20 @@ def report(model, tokenizer, *, n_seen: int = 900, n_each: int = 120, guidance: 
     t0 = time.time()
     states = ([] if getattr(model, "state_head", None) is not None and state_from == "head"
               else None)
+    given_states = None
+    if state_from == "rollout":
+        # G5c: the reader on the given frames, the learned dynamics from the last one; the
+        # rolled numbers are both what is drawn from and the "state head" column
+        from .rollout import carry_forward
+        if rollout is None:
+            raise ValueError("state_from='rollout' needs rollout=(reader, dynamics)")
+        true0 = np.stack([render_bounce(it["fact"], it["seed"]) for it in items])
+        given_states = np.stack([r["reader+learned"] for r in
+                                 carry_forward(model, tokenizer, *rollout, items, true0, device)])
     true, drawn = draw_from(model, tokenizer, items, guidance=guidance, seed=seed, steps=steps,
                             device=device, batch=batch, states=states, state_from=state_from,
-                            head_reads=head_reads)
-    heads = torch.cat(states).numpy() if states else None
+                            head_reads=head_reads, given_states=given_states)
+    heads = torch.cat(states).numpy() if states else given_states
     r = score(items, drawn, true, given, start, heads=heads)
     r.update({"items": items, "guidance": guidance, "steps": steps, "seed": seed,
               "tol": TOL, "context": given, "judged_from": start, "state_from": state_from,

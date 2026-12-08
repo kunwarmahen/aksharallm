@@ -1,0 +1,138 @@
+"""G5c, find then carry forward (pictures/rollout.py): the shape reader, the learned dynamics,
+and the glue that turns three readings into a state to draw from."""
+import numpy as np
+import pytest
+import torch
+
+from aksharallm.pictures import rollout as R
+from aksharallm.pictures.flow import state_pixels, state_units
+
+
+def test_the_reader_targets_mark_each_shapes_patch_and_an_absent_slot_marks_nothing():
+    reader = R.ShapeReader(d_model=8, grid=8, cell_px=8.0, hidden=16)
+    # pixel index 3.5 is the middle of patch 0; 11.6 is in patch 1; 63 is in patch 7
+    centres = torch.tensor([[[[3.5, 11.6], [63.0, 0.0], [3.5, 3.5]]]])        # (1, 1, 3, 2)
+    present = torch.tensor([[True, True, False]])
+    cell, heat = reader.targets(centres, present)
+    assert cell[0, 0, :2].tolist() == [0 * 8 + 1, 7 * 8 + 0]
+    assert heat[0, 0].sum() == 2 and heat[0, 0, 1] == 1 and heat[0, 0, 56] == 1
+    # the absent slot sits in patch 0, where nothing is: it must not mark it
+    assert heat[0, 0, 0] == 0
+    # ...and an absent slot in a REAL shape's patch must not unmark it
+    centres2 = torch.tensor([[[[11.6, 11.6], [11.0, 11.0], [0.0, 0.0]]]])
+    _, heat2 = reader.targets(centres2, torch.tensor([[True, False, False]]))
+    assert heat2[0, 0, 9] == 1 and heat2[0, 0].sum() == 1
+
+
+class _Fixed(R.ShapeReader):
+    def __init__(self, logits, where):
+        super().__init__(d_model=8, grid=8, cell_px=8.0, hidden=16)
+        self._l, self._w = logits, where
+
+    def forward(self, hidden):
+        return self._l[None], self._w[None]
+
+
+def test_the_reader_takes_the_strongest_patches_but_never_two_neighbours():
+    logits = torch.full((64,), -5.0)
+    logits[9], logits[10], logits[27] = 3.0, 2.9, 1.0          # 10 is next to 9; 27 is far
+    where = torch.arange(64, dtype=torch.float32)[:, None].repeat(1, 2)
+    got = _Fixed(logits, where).read(torch.zeros(1, 64, 8), [2])[0]
+    assert got[:, 0].tolist() == [9.0, 27.0]
+
+
+def test_a_straight_line_fit_through_three_readings_in_any_order():
+    p0 = np.array([[10.0, 20.0], [40.0, 30.0]])
+    v = np.array([[3.0, -2.0], [-4.0, 1.5]])
+    reads = [p0, (p0 + v)[::-1], p0 + 2 * v]                   # the middle frame read in the other order
+    last, vel = R.fit_line(reads)
+    assert np.allclose(last, p0 + 2 * v) and np.allclose(vel, v)
+
+
+def test_untrained_dynamics_move_in_a_straight_line_and_treat_shapes_as_a_set():
+    torch.manual_seed(0)
+    dyn = R.Dynamics(32).eval()
+    s = torch.randn(2, 3, 4)
+    present = torch.tensor([[True, True, True], [True, True, False]])
+    out = dyn(s, present)
+    m = present
+    assert torch.allclose(out[m][:, :2], (s[..., :2] + s[..., 2:])[m])
+    assert torch.allclose(out[..., 2:], s[..., 2:])
+    with torch.no_grad():                                        # make the messages matter
+        torch.nn.init.normal_(dyn.node[-1].weight, std=0.1)
+    out = dyn(s, present)
+    perm = [2, 0, 1]
+    assert torch.allclose(dyn(s[:, perm], present[:, perm]), out[:, perm], atol=1e-5)
+    # an absent shape neither moves nor pushes anyone
+    assert torch.equal(out[1, 2], s[1, 2])
+    s2 = s.clone()
+    s2[1, 2] += 5.0
+    assert torch.allclose(dyn(s2, present)[1, :2], out[1, :2], atol=1e-6)
+
+
+def test_the_dynamics_loss_is_zero_for_straight_motion_and_counts_only_real_shapes():
+    dyn = R.Dynamics(16)
+    p = torch.tensor([[20.0, 30.0], [40.0, 10.0], [0.0, 0.0]])
+    v = torch.tensor([[2.0, 1.0], [-1.0, 3.0], [0.0, 0.0]])
+    st = torch.zeros(1, 8, 3, 4)
+    for t in range(8):
+        st[0, t, :, :2], st[0, t, :, 2:] = p + t * v, v
+    st[0, :, 2] = torch.randn(8, 4) * 50                       # junk in the empty slot
+    present = torch.tensor([[True, True, False]])
+    with torch.no_grad():
+        assert float(R.dynamics_loss(dyn, state_units(st), present, 2)) < 1e-10
+
+
+def test_the_state_handed_to_the_drawing_holds_displacements():
+    given = np.array([[[10.0, 10.0]], [[13.0, 11.0]], [[16.0, 12.0]]])     # 3 frames, 1 shape
+    rolled = np.array([[[19.0, 13.0]], [[22.0, 14.0]], [[24.0, 16.0]], [[26.0, 18.0]], [[28.0, 20.0]]])
+    st = R.state_from(given, rolled, slots=3, frames=8)
+    assert st.shape == (8, 3, 4) and np.all(st[:, 1:] == 0)
+    assert np.allclose(st[:, 0, :2], np.concatenate([given, rolled])[:, 0])
+    assert np.allclose(st[3, 0, 2:], [3.0, 1.0]) and np.allclose(st[5, 0, 2:], [2.0, 2.0])
+    assert np.allclose(st[0, 0, 2:], [3.0, 1.0])
+
+
+def test_a_bounce_report_from_the_rollout_draws_from_exactly_those_numbers(monkeypatch):
+    from aksharallm.pictures import bounce as Bo
+    from aksharallm.pictures import flow as F
+    seen = {}
+
+    def fake_draw(model, caps, **kw):
+        seen.update(kw)
+        return np.zeros((len(caps), Bo.FRAMES, 64, 64, 3), np.uint8)
+    monkeypatch.setattr(F, "draw", fake_draw)
+    monkeypatch.setattr(Bo, "context_latents", lambda *a, **k: None)
+
+    class M:
+        fc = F.FlowConfig(context_frames=3, state_cond=True)
+    pool = Bo.test_set(30, 0, world="collide")
+    items = [next(it for it in pool if it["fact"]["count"] == n) for n in (2, 3)]   # one empty slot
+    given = np.random.default_rng(0).uniform(10, 50, (2, Bo.FRAMES, 3, 4)).astype(np.float32)
+    Bo.draw_from(M(), None, items, state_from="rollout", given_states=given)
+    st, present = seen["given_state"]
+    assert np.allclose(st.numpy(), given)
+    assert present.tolist() == [[k < it["fact"]["count"] for k in range(3)] for it in items]
+    with pytest.raises(ValueError, match="given_states"):
+        Bo.draw_from(M(), None, items, state_from="rollout")
+
+
+def test_substeps_still_start_straight_and_report_displacement():
+    """With several network steps a frame the shapes carry their own velocity on, but each
+    frame reports the displacement it actually made: after a bounce inside a frame the two
+    differ, and the drawing's tokens (like the simulator's states) hold the displacement."""
+    torch.manual_seed(0)
+    dyn = R.Dynamics(32, substeps=5).eval()
+    s = torch.randn(2, 3, 4)
+    present = torch.ones(2, 3, dtype=torch.bool)
+    out = dyn.roll(s, present, 3)
+    for t in range(3):
+        assert torch.allclose(out[:, t, :, :2], s[..., :2] + (t + 1) * s[..., 2:], atol=1e-5)
+        assert torch.allclose(out[:, t, :, 2:], s[..., 2:], atol=1e-5)
+    with torch.no_grad():
+        torch.nn.init.normal_(dyn.node[-1].weight, std=0.05)
+    out = dyn.roll(s, present, 3)
+    prev = torch.cat([s[:, None, :, :2], out[:, :-1, :, :2]], 1)
+    assert torch.allclose(out[..., 2:], out[..., :2] - prev, atol=1e-6)
+    inner = dyn(s, present)
+    assert not torch.allclose(inner[..., 2:], out[:, 0, :, 2:])      # its own velocity is not that

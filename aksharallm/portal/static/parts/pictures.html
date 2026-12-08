@@ -319,12 +319,26 @@
       <div class="scroll-x"><table id="pc-bounce-noise" class="grid" hidden></table></div>
       <p id="pc-bounce-noise-note" class="panel-note" hidden></p>
       <div id="pc-bounce-gallery" class="pc-gen-gallery"></div>
+      <h3>Find, then carry forward (G5c)</h3>
+      <p class="panel-note">
+        Two small learned parts beside a frozen model: a <strong>reader</strong> that finds each
+        shape's centre in the three given frames, and a <strong>dynamics</strong> network that rolls
+        those numbers forward, collisions included. Each half is scored apart: the reader's numbers
+        handed to the exact simulator, and the true numbers handed to the learned dynamics. A bounce
+        report can then <em>draw from</em> what the two carry forward (Draw from, below).
+      </p>
+      <div class="scroll-x"><table id="pc-rollout-table" class="grid"></table></div>
+      <div class="row">
+        <label class="field">Rollout <select id="pc-rollout"></select></label>
+        <button id="pc-rollout-check" class="ghost" type="button">Score each half</button>
+      </div>
       <div class="row">
         <label class="field">Model <select id="pc-bounce-gen"></select></label>
         <label class="field">Guidance <input id="pc-bounce-g" type="number" min="0" max="10" step="0.5" value="1"></label>
         <label class="field" title="the test clips' world; blank: the one the model trained in">World <select id="pc-bounce-world"><option value="">as trained</option><option value="bounce">bounce</option><option value="collide">collide</option><option value="collide-angle">collide, vertical held out</option></select></label>
         <label class="field" title="blank: from the first frame the model draws. 4 pairs a two-frame model with a three-frame one">Judge from frame <input id="pc-bounce-from" type="number" min="2" max="8" step="1" placeholder="auto"></label>
         <label class="field" title="draw every clip this many times: the report then splits the miss into the model's belief (bias) and the sampler's noise (spread). Each draw costs one whole report: ~4 min on the card, hours on the CPU">Draws per clip <input id="pc-bounce-draws" type="number" min="1" max="16" step="1" value="1"></label>
+        <label class="field" title="a model that draws from its state tokens: fill them from its own head, or from a find-then-carry-forward run">Draw from <select id="pc-bounce-from-state"><option value="">its own head</option></select></label>
         <button id="pc-bounce-run" type="button">Make a bounce report</button>
         <button id="pc-bounces" class="ghost" type="button">Write the corpus</button>
         <button id="pc-bounce-read" class="ghost" type="button">Check the judge</button>

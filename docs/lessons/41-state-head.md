@@ -84,3 +84,6 @@ reason: a head handed its answer copies it. Measured (2026-12-07): the drawings 
 head (colliding 12.1% drawn, 13.7% from its numbers) and, given the true numbers, reach 66.4%;
 the head itself is what is left to improve. Averaging eight readings of it changes nothing
 (`--head-reads 8`): trained at t = 0, it ignores the noise, so its error is bias, not noise.
+The fix was to stop asking an average of the patches where a shape is: a per-patch reader
+finds the shapes in the given frames (0.31 px against the head's ~1.5) and a small learned
+dynamics carries them forward; drawn from those numbers, colliding clips go 12.1 → 19.0%.

@@ -791,9 +791,21 @@ def cmd_bounce_report(args) -> int:
     trained = _trained_world(blob)
     world = args.world or trained
     first = None
-    if args.state_from == "truth" and not getattr(model.fc, "state_cond", False):
-        raise SystemExit("--state-from truth needs a model that draws from the state "
-                         "(flow.state_cond)")
+    if args.state_from != "head" and not getattr(model.fc, "state_cond", False):
+        raise SystemExit(f"--state-from {args.state_from} needs a model that draws from the "
+                         "state (flow.state_cond)")
+    rollout = None
+    if args.state_from == "rollout":
+        if not args.rollout or args.draws > 1 or args.head_reads > 1:
+            raise SystemExit("--state-from rollout needs --rollout RUN (rollout-collide), one draw, "
+                             "and no --head-reads")
+        from .rollout import load_parts
+        reader, dyn, rblob = load_parts(_root() / "checkpoints" / args.rollout
+                                        if not Path(args.rollout).exists() else args.rollout, device)
+        if Path(rblob["flow"]).resolve() != Path(path).resolve():
+            raise SystemExit(f"{args.rollout}'s reader was trained on {rblob['flow']}'s hidden "
+                             f"states, not {path}'s")
+        rollout = (reader, dyn)
     if args.state_from == "truth" and args.draws > 1:
         raise SystemExit("--state-from truth is a one-draw check; drop --draws")
     if args.head_reads > 1:
@@ -811,7 +823,8 @@ def cmd_bounce_report(args) -> int:
     else:
         rep, true, drawn = report(model, coder, guidance=args.guidance, steps=args.steps,
                                   seed=args.seed, device=device, judge_from=jf, world=world,
-                                  state_from=args.state_from, head_reads=args.head_reads)
+                                  state_from=args.state_from, head_reads=args.head_reads,
+                                  rollout=rollout)
     run = path.parent.name
     stem = f"bounce-{run}-step{blob.get('step')}-g{args.guidance:g}"
     if world != trained:        # a model judged in a world it never trained in
@@ -826,6 +839,8 @@ def cmd_bounce_report(args) -> int:
         stem += "-truthstate"
     if args.head_reads > 1:
         stem += f"-reads{args.head_reads}"
+    if args.state_from == "rollout":
+        stem += f"-rollout-{Path(args.rollout).name}"
     root = _root()
     names = gallery(true, drawn, rep, root / RESULTS / stem / "clips")
     print(f"{path} (G5b, step {blob.get('step')}): {len(rep['items'])} test clips, the first "
@@ -873,6 +888,78 @@ def _print_noise(rep: dict) -> None:
     print("  (one draw^2 = bias^2 + spread^2 exactly. Spread is what averaging draws removes; bias "
           "is the model's belief, which no sampler setting can. best of = any one draw right, an "
           "oracle that needs the truth to pick)")
+
+
+def cmd_rollout_check(args) -> int:
+    """G5c, find then carry forward: every combination of {the simulator's own given state, the
+    shape reader's} x {the exact simulator, the learned dynamics}, judged on the collide test
+    set as numbers (no drawing), beside the state head. Puts a miss on the half that made it."""
+    import numpy as np
+    import torch
+    from .bounce import (FRAMES, collides_from, head_verdict, position_error, render_bounce,
+                         clip_state, test_set)
+    from .flow import load_flow, read_head, state_pixels
+    from .rollout import carry_forward, load_parts
+    from .train import load_coder
+    device = _device(args.device)
+    root = _root()
+    rp = root / "checkpoints" / args.run if not Path(args.run).exists() else Path(args.run)
+    reader, dyn, rblob = load_parts(rp, device)
+    model, fc, _ = load_flow(Path(rblob["flow"]), device, root)
+    model.eval()
+    coder, _ = load_coder(Path(fc.tokenizer), device)
+    c, S = fc.context_frames, fc.state_slots
+    items = test_set(args.n_seen, args.n_each, world="collide")
+    true = np.stack([render_bounce(it["fact"], it["seed"]) for it in items])
+    t0 = time.time()
+    res = carry_forward(model, coder, reader, dyn, items, true, device)
+    head = None
+    if getattr(model, "state_head", None) is not None:      # the state head, read once at t = 0
+        from .bounce import context_latents, phrase
+        hs, g = [], torch.Generator().manual_seed(0)
+        with torch.no_grad():
+            for i in range(0, len(items), 64):
+                part = items[i:i + 64]
+                x = torch.randn((len(part), fc.frames, fc.channels, fc.image_size, fc.image_size),
+                                generator=g).to(device)
+                x[:, :c] = context_latents(coder, true[i:i + 64], fc, device)
+                hs.append(state_pixels(read_head(model, x, model.condition(
+                    [phrase(it["fact"]) for it in part], device))).cpu().numpy())
+        head = np.concatenate(hs)
+    cols = ["truth+exact", "reader+exact", "truth+learned", "reader+learned"] + (["state head"] if head is not None else [])
+    verdicts = {k: [] for k in cols}
+    given_err = []
+    for j, (it, r) in enumerate(zip(items, res)):
+        n = it["fact"]["count"]
+        ts, _ = clip_state(it["fact"], it["seed"], S)
+        given_err.append(max(position_error(r["given"][t], ts[t, :n, :2]) for t in range(c)))
+        for k in cols:
+            st = (ts if k == "truth+exact" else head[j] if k == "state head" else r[k])
+            verdicts[k].append(bool(head_verdict(st, true[j], it, c)[0]))
+    groups = {"seen": [i for i, it in enumerate(items) if it["group"] == "seen"]}
+    groups["colliding"] = [i for i in groups["seen"] if collides_from(items[i], c)]
+    groups["apart"] = [i for i in groups["seen"] if i not in set(groups["colliding"])]
+    for g in sorted({it["group"] for it in items} - {"seen"}):
+        groups[g] = [i for i, it in enumerate(items) if it["group"] == g]
+    out = {"run": rp.name, "flow": rblob["flow"], "n": len(items), "seconds": round(time.time() - t0, 1),
+           "rows": {g: {"n": len(ix), "given_px_median": float(np.median([given_err[i] for i in ix])),
+                        **{k: float(np.mean([verdicts[k][i] for i in ix])) for k in cols}}
+                    for g, ix in groups.items() if ix},
+           "verdicts": {k: "".join("1" if v else "0" for v in vs) for k, vs in verdicts.items()}}
+    print(f"{rp.name}: reader + dynamics over {rblob['flow']}, {len(items)} collide test clips, "
+          f"within {2:g} px in every predicted frame (numbers, nothing drawn), {out['seconds']}s\n")
+    print(f"  {'':<22}{'n':>5}  {'given px':>8}  " + "  ".join(f"{k:>14}" for k in cols))
+    for g, row in out["rows"].items():
+        print(f"  {g:<22}{row['n']:>5}  {row['given_px_median']:>8.2f}  "
+              + "  ".join(f"{row[k] * 100:>13.1f}%" for k in cols))
+    print("\n  (given px = median over clips of the reader's worst centre error on the given frames;"
+          "\n   truth = the simulator's own state at the last given frame; exact = the simulator;"
+          "\n   learned = the dynamics this run trained. truth+exact is the judge's own check: 100%.)")
+    f = root / RESULTS / f"rollout-{rp.name}.json"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(out, indent=1))
+    print(f"\nwrote {f}")
+    return 0
 
 
 def cmd_bounce_compare(args) -> int:
@@ -1154,7 +1241,10 @@ def main(argv=None) -> int:
     s.add_argument("--world", choices=("bounce", "collide", "collide-angle"), default=None,
                    help="the test clips' world; default the one the model trained in. "
                         "--world collide on a bounce model: what never seeing a collision costs")
-    s.add_argument("--state-from", choices=("head", "truth"), default="head",
+    s.add_argument("--rollout", default=None, metavar="RUN",
+                   help="with --state-from rollout: the reader + dynamics to draw from "
+                        "(checkpoints/RUN/rollout.pt, trained by pictures.train_rollout)")
+    s.add_argument("--state-from", choices=("head", "truth", "rollout"), default="head",
                    help="G5c, a model that draws from the state (flow.state_cond): fill its state "
                         "tokens from its own head (the result) or from the simulator (how closely "
                         "the drawing follows the numbers it is given; never a result)")
@@ -1163,6 +1253,13 @@ def main(argv=None) -> int:
                         "noise in the predicted frames, and average the readings slot by slot; "
                         "a model that draws from the state draws from the average")
     s.set_defaults(fn=cmd_bounce_report)
+    s = sub.add_parser("rollout-check", help="G5c: the shape reader and the learned dynamics, "
+                       "each half scored apart (numbers, nothing drawn)")
+    s.add_argument("run", help="rollout run (checkpoints/RUN/rollout.pt)")
+    s.add_argument("--device", default="auto")
+    s.add_argument("--n-seen", type=int, default=900)
+    s.add_argument("--n-each", type=int, default=120)
+    s.set_defaults(fn=cmd_rollout_check)
     s = sub.add_parser("bounce-compare", help="G5b: two bounce reports, paired clip by clip")
     s.add_argument("a")
     s.add_argument("b")

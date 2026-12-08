@@ -218,12 +218,14 @@ class FlowModel(nn.Module):
         nn.init.zeros_(self.out.bias)
 
     def forward(self, x_t: torch.Tensor, t: torch.Tensor, words: torch.Tensor,
-                want_state: bool = False, cond: tuple | None = None):
+                want_state: bool = False, cond: tuple | None = None, want_hidden: bool = False):
         """The velocity; with `want_state` (a model with a state head, clips only) also
         `(B, T, slots, 4)` from the head: each frame's patch states averaged, then read out as
         every slot's centre and velocity in `state_units`. A `state_cond` model also takes
         `cond` = `(state, present)`: `(B, P, slots, 4)` in `state_units` for the P predicted
-        frames and `(B, P, slots)` bool; None = every slot empty."""
+        frames and `(B, P, slots)` bool; None = every slot empty. `want_hidden` (clips only)
+        returns `(velocity, hidden)` with every frame's final patch states `(B, T, grid^2, d)`,
+        row by row: what `rollout.ShapeReader` reads the given frames' shapes from."""
         fc = self.fc
         g = torch.arange(fc.grid, device=x_t.device)
         pos = (self.row_emb(g)[:, None] + self.col_emb(g)[None]).reshape(fc.grid * fc.grid, -1)
@@ -257,6 +259,11 @@ class FlowModel(nn.Module):
         v = self.out(h[:, 1 + self.n_cap:end])
         if clip:
             st = None
+            if want_hidden:
+                hid = h[:, 1 + self.n_cap:end].reshape(B, T, fc.grid * fc.grid, -1)
+                v = unpatchify(v.reshape(B * T, fc.grid * fc.grid, -1), fc.patch, fc.image_size,
+                               fc.channels)
+                return v.reshape(B, T, *v.shape[1:]), hid
             if want_state:
                 if self.state_head is None:
                     raise ValueError("this model has no state head (flow.state_weight is 0)")

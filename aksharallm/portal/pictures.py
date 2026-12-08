@@ -231,6 +231,28 @@ class Pictures:
                 continue
         return out
 
+    def rollouts(self) -> list[dict]:
+        """G5c find-then-carry-forward runs (`checkpoints/<run>/rollout.pt`): a shape reader over
+        a frozen flow model plus learned dynamics, made by `pictures.train_rollout`."""
+        out = []
+        for p in sorted((self.root / "checkpoints").glob("*/rollout.pt"),
+                        key=lambda p: p.stat().st_mtime, reverse=True):
+            out.append({"run": p.parent.name, "rel": str(p.relative_to(self.root))})
+        return out
+
+    def rollout_checks(self) -> list[dict]:
+        """`rollout-check` results (`logs/pictures/rollout-<run>.json`): each half scored apart."""
+        out = []
+        for p in sorted((self.root / RESULTS).glob("rollout-*.json"),
+                        key=lambda p: p.stat().st_mtime, reverse=True):
+            try:
+                d = json.loads(p.read_text())
+                out.append({"name": p.name, "run": d.get("run"), "flow": d.get("flow"),
+                            "rows": d["rows"]})
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+        return out
+
     def bounce_corpus(self) -> dict:
         m = self.root / "data/vision/bounce48k/manifest.json"
         lat = self.root / "data/pictures/latents-ae-shapes-bounce48k/latents.npy"
@@ -285,6 +307,8 @@ class Pictures:
                        "video_reports": self.video_reports(),
                        "videos": self.video_corpus(),
                        "bounce_reports": self.bounce_reports(),
+                       "rollouts": self.rollouts(),
+                       "rollout_checks": self.rollout_checks(),
                        "bounces": self.bounce_corpus(),
                        "photo_coders": self.photo_coders(),
                        "coco": {"train": (self.root / "data/vision/coco64/manifest.json").is_file(),
@@ -594,13 +618,29 @@ class Pictures:
                 raise JobError("draws per clip 1–16")
             if draws > 1:
                 argv += ["--draws", str(draws)]
+            roll = str(spec.get("rollout") or "")
+            if roll:
+                if roll not in {r["run"] for r in self.rollouts()}:
+                    raise JobError(f"no rollout run {roll!r}")
+                if draws > 1:
+                    raise JobError("drawing from a rollout is one draw per clip")
+                argv += ["--state-from", "rollout", "--rollout", roll]
             return self.jobs.start(argv, f"G5b report on {rel}: 1,140 test clips predicted from "
                                          f"their given frames, guidance {guidance:g}"
                                          + (f", each drawn {draws} times (the sampler's noise "
                                             f"against the model's belief; {draws}x one report)"
                                             if draws > 1 else "")
                                          + (f", judged from frame {int(frm)}" if frm else "")
-                                         + (f", {world} world" if world else ""))
+                                         + (f", {world} world" if world else "")
+                                         + (f", drawn from the numbers {roll} carries forward"
+                                            if roll else ""))
+        if kind == "rollout-check":
+            run = str(spec.get("rollout") or "")
+            if run not in {r["run"] for r in self.rollouts()}:
+                raise JobError(f"no rollout run {run!r}")
+            return self.jobs.start(["rollout-check", run, "--device", "cpu"],
+                                   f"score each half of {run}: reader and dynamics, apart "
+                                   "(1,140 collide clips, numbers only)")
         if kind in ("bounces", "bounce-read") and spec.get("world") not in (None, "", "bounce", "collide", "collide-angle"):
             raise JobError("world: bounce, collide or collide-angle")
         world = spec.get("world") or "bounce"

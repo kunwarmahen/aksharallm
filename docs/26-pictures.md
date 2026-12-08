@@ -2166,6 +2166,81 @@ the given frames and ignore the pure-noise future), and it is the opposite of th
 where averaging eight *draws* doubled the colliding clips. So the head has to get better
 numbers, not steadier ones: reading the given frames more directly, or training it longer.
 
+### Find, then carry forward (built + run 2026-12-07)
+
+Averaging said the head's error is bias. A diagnostic said where: on the **given** frames, which
+are clean and in front of it, the head is already 1.3–1.6 px off, before it has predicted
+anything. It reads the *average* of each frame's 64 patch states, and an average has thrown away
+which patch a shape is in. So the numbers are now made in two steps, each small and measured on
+its own (`pictures/rollout.py`, trained by `pictures/train_rollout.py` beside the frozen flow
+model, minutes on the card):
+
+```mermaid
+flowchart LR
+    G["3 given frames"] --> F["frozen flow model<br/>patch states, t = 0"]
+    F --> R["shape reader<br/>per patch: is a shape here? where in the patch?"]
+    R --> L["straight-line fit<br/>position + velocity"]
+    L --> D["learned dynamics<br/>pairs of shapes, 5 sub-steps a frame"]
+    D --> S["centres + velocities<br/>for frames 4-8"]
+    S --> C["state_cond model<br/>draws from them"]
+```
+
+* **The shape reader** looks at every patch: a logit for "a shape's centre is here" and an offset
+  inside the patch. It takes the `count` strongest patches, never two neighbours. On the given
+  frames it is off by **0.31 px** (median of the worst frame), against the head's ~1.5.
+* **A straight-line fit** through the three readings (matched across frames) gives each shape's
+  position and velocity.
+* **The learned dynamics** is an interaction network: a message for every pair of shapes, then
+  an update per shape. Its last layer starts at zero, so untrained it moves every shape in a
+  straight line. It learns from the simulator's states, with half a pixel of noise on its start.
+  The first version took one network step per frame, which is too coarse for a contact that
+  happens partway through a frame. Its colliding clips came out 5.3% within 2 px even when
+  started from the true state. Five sub-steps a frame (`rollout-collide-sub`) fixed that: the
+  median worst error over five frames went 3.4 → 1.34 px.
+
+`python -m aksharallm.pictures rollout-check RUN` takes the problem apart. It crosses a start
+(the true state, or the reader's) with a way to roll forward (the exact simulator, or the learned
+dynamics), and judges only the numbers, within 2 px in every predicted frame:
+
+| | truth + exact | reader + exact | truth + learned | reader + learned | state head |
+|---|---|---|---|---|---|
+| seen | 100 | 74.8 | 71.2 | 55.1 | 30.7 |
+| colliding | 100 | 64.0 | 55.2 | **36.6** | 12.4 |
+| apart | 100 | 91.5 | 96.0 | 83.9 | 58.9 |
+| purple triangles | 100 | 57.5 | 73.3 | 48.3 | 19.2 |
+| triangles colliding | 100 | 45.0 | 53.3 | 25.0 | 0.0 |
+
+`reader + exact` is the from-pixels physics again (74.8%), now reached by a learned reader. On
+colliding clips, the reader's 0.3 px start costs 36 points and the learned dynamics costs 45.
+Together they reach **36.6%, three times the state head**. On held-out triangles colliding, the
+head gets none and the pipeline gets 25%.
+
+**Drawing from these numbers.** `bounce-report flow-collide-shapes-cond --state-from rollout
+--rollout rollout-collide-sub` fills the drawing model's state tokens from `reader + learned`.
+Nothing is retrained. Within 2 px:
+
+| | control | state0 | cond (own head) | **cond (rollout)** |
+|---|---|---|---|---|
+| seen | 30.3% | 39.2% | 38.3% | **45.2%** |
+| colliding | 3.3% | 10.1% | 12.1% | **19.0%** |
+| triangles colliding | 1.7% | 0.8% | — | **8.3%** |
+
+These comparisons are paired, on seen / colliding / triangles colliding:
+
+* vs the same model drawing from its own head: 106–44 (p 4e-7) / 64–26 (p 8e-5) / 8–0 (p 0.008).
+* vs state0: 96–42 / 67–18 (p 8e-8) / 9–0 (p 0.004).
+* vs the control: 157–23 / 89–3 / 8–0.
+
+On colliding clips the drawings are within 1/2/3/4 px on 0.2 / 19.0 / 51.4 / 72.4%, and they
+follow the collision on 94.6% of triangles colliding. **This is the best single draw so far**:
+19.0% on colliding clips, against the previous 12.1%.
+
+**The drawing now loses half of what its numbers carry**: colliding 19.0% drawn against 36.6% in
+the numbers (113–17). Handed the *true* numbers, the same model drew 66.4% against 100. So
+there are two places left to gain, and both are measured: draw more faithfully from given
+numbers, and close the learned dynamics' gap to the simulator (55.2% against 100 from a true
+start).
+
 ## Traps to keep
 
 1. **A score that borrows a name it does not earn.** There is no FID here: FID needs a
@@ -2217,6 +2292,7 @@ numbers, not steadier ones: reading the given frames more directly, or training 
 | 22 | [`pictures/video.py`](../aksharallm/pictures/video.py) → `render_clip`, `motion_of`, `judge_clip`, `encode_video_latents` · [`flow.py`](../aksharallm/pictures/flow.py) → `FlowModel.forward` (5-D input, `frame_emb`) | G5: the clip corpus as descriptions and seeds, the judge on every frame plus the centre's motion, every frame to the latent, and the flow model over eight frames in one sequence |
 | 23 | [`pictures/bounce.py`](../aksharallm/pictures/bounce.py) → `trajectory`, `state_of`, `judge`, `baseline` · [`flow.py`](../aksharallm/pictures/flow.py) → `flow_loss`, `sample` (`context_frames`) | G5b: the physics and its one rule about the given frames, the judge against the simulator, the two baselines, and the given frames held clean, fixed and loss-free. G5c: `_collide_path` (sub-steps, the approach test, the impulse), `CONTACT`, `CLEAN`, `held_out`'s colliding triangles, the `walls only` guess, `follows`, and the collide-angle world (`VERTICAL_DEG`, `shape-v`, `collides_vertically`). Several draws: `pool` (the bias/spread identity), `several`, `draws_report` (`DRAW_SEED`) |
 | 24 | [`flow.py`](../aksharallm/pictures/flow.py) → `state_loss`, `FlowModel.state_head`, `flow_loss(state=)`, `sample(states=)`, `noisy_cond`, `FlowModel.cond_tokens`, `read_head`, `align_reads` · [`bounce.py`](../aksharallm/pictures/bounce.py) → `clip_state`, `corpus_states`, `head_verdict` · [`train_flow.py`](../aksharallm/pictures/train_flow.py) → `state_batch`, `evaluate` | the state head: one shape-to-slot assignment per clip and the first n slots, the head's loss on the same forward pass, val kept to the velocity, the head read halfway along the path, and judged like a drawing. The second try: `state_t0` (the rows put at t = 0 in `flow_loss`, the only ones the state loss reads), the read at the sampler's first step, and `evaluate`'s two passes |
+| 25 | [`rollout.py`](../aksharallm/pictures/rollout.py) → `ShapeReader`, `fit_line`, `Dynamics`, `dynamics_loss`, `carry_forward` · [`train_rollout.py`](../aksharallm/pictures/train_rollout.py) · [`__main__.py`](../aksharallm/pictures/__main__.py) → `cmd_rollout_check` | find, then carry forward: the per-patch reader (a logit and an offset, no two neighbours), the line fit across frames, the pair-message dynamics that starts straight and reports each frame's displacement, and the four-way decomposition |
 | 24 | [`portal/pictures.py`](../aksharallm/portal/pictures.py) · [`static/js/pictures.js`](../aksharallm/portal/static/js/pictures.js) | the Pictures tab: reports with the gallery inlined (paths re-checked to sit inside `logs/pictures/`), compare, inline Draw, jobs through `portal/jobs.py` |
 
 Tests: `tests/test_pictures.py`. They cover the reader on every count × colour × shape, the
@@ -2347,6 +2423,7 @@ Averaging the head's readings adds three (52): readings are matched slot by slot
 are averaged, and never with an empty slot; reading 0 uses the drawing's own noise and the rest
 the same given frames with fresh noise, and a state_cond model draws from the average; a head
 that only watches is averaged without changing the drawing. Five mutants red.
+Find, then carry forward adds `tests/test_rollout.py` (8): the reader's targets mark each shape's patch and an absent slot neither marks nor unmarks one; it takes the strongest patches but never two neighbours; a line fit through three readings in any order; untrained dynamics move straight, treat shapes as a set, and an absent shape neither moves nor pushes; the dynamics loss is zero for straight motion and ignores empty slots; the state handed to the drawing holds displacements; a rollout report draws from exactly those numbers (with an empty slot, which the first version of the test never built); sub-steps still start straight and report each frame's displacement.
 
 G4b adds `tests/test_clip.py` (13): the reader on every scene and on a wrong size and place,
 a corpus that never draws its held-out combinations, scene captions round-tripping while shapes

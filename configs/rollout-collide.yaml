@@ -1,0 +1,18 @@
+# G5c, find then carry forward (docs/26 § Find, then carry forward).
+# The state head reads every frame's patch states averaged, which loses where things are: on the
+# clean given frames its centres are 1.3-1.6 px off. This trains two small parts instead, over a
+# FROZEN flow model (no retraining of it):
+#   reader    -- per patch of a given frame: is a shape's centre here, and where inside the patch
+#   dynamics  -- a learned one-frame physics over the shapes' states, rolled five frames
+# Then `bounce-report flow-collide-shapes-cond --state-from rollout --rollout rollout-collide`
+# draws from the rolled numbers, and `rollout-check rollout-collide` scores each half.
+rollout:
+  name: rollout-collide
+  flow: checkpoints/flow-collide-shapes-cond/ckpt_best.pt
+  latents: data/pictures/latents-ae-shapes-collide48k
+  out_dir: checkpoints/rollout-collide
+  reader_steps: 3000
+  reader_batch: 64
+  dynamics_steps: 60000
+  dynamics_batch: 512
+  input_noise_px: 0.5

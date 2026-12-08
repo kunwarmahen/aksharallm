@@ -1,0 +1,17 @@
+# G5c, find then carry forward, v2 (docs/26 § Find, then carry forward).
+# rollout-collide's reader (reused, not retrained) + dynamics that take 5 network steps a frame:
+# v1's one step a frame had to place a bounce inside the frame in one sharp jump and stalled at
+# 3.4 px (5.3% of colliding clips within 2 px even from the true state). The simulator itself
+# takes 20 steps a frame. Noise on the starting state matches the reader's error (0.3 px; the
+# velocity a least-squares line through three such readings carries, ~0.2 px/frame).
+rollout:
+  name: rollout-collide-sub
+  flow: checkpoints/flow-collide-shapes-cond/ckpt_best.pt
+  latents: data/pictures/latents-ae-shapes-collide48k
+  out_dir: checkpoints/rollout-collide-sub
+  reader_from: checkpoints/rollout-collide/rollout.pt
+  dynamics_substeps: 5
+  dynamics_steps: 40000
+  dynamics_batch: 512
+  input_noise_px: 0.3
+  input_noise_vel_px: 0.2

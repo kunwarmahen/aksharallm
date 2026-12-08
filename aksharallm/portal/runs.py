@@ -58,6 +58,7 @@ TRAINERS: tuple[str, ...] = (
     "aksharallm.pictures.train_flow",
     "aksharallm.pictures.train_ae",
     "aksharallm.pictures.train_clip",
+    "aksharallm.pictures.train_rollout",
 )
 
 #: Every shell script that pre-flights a run and publishes `launch.pid` / `launch.meta`.
@@ -262,7 +263,7 @@ def exec_cmdline(argv: list[str]) -> str:
 #: test for "this is a run and not a settings file". `model:` is a language model, `codec:`
 #: and `audiolm:` are docs/21, `vision:` is docs/22, `asr:` is docs/23. Deliberately not a
 #: YAML parse: `runs()` is called on every poll of every open page.
-_RUN_CONFIG_RE = re.compile(r"^(model|codec|audiolm|vision|asr|speaker|picture|picgen|flow|autoencoder|clip):", re.MULTILINE)
+_RUN_CONFIG_RE = re.compile(r"^(model|codec|audiolm|vision|asr|speaker|picture|picgen|flow|autoencoder|clip|rollout):", re.MULTILINE)
 
 
 def _is_run_config(path: Path) -> bool:
@@ -1019,7 +1020,7 @@ class RunStore:
         if not path.exists():
             return {}
         text = self._text(path, limit=1_000_000) or ""
-        kind = next((k for k in ("asr", "codec", "audiolm", "vision", "speaker", "picture", "picgen", "flow", "autoencoder", "clip")
+        kind = next((k for k in ("asr", "codec", "audiolm", "vision", "speaker", "picture", "picgen", "flow", "autoencoder", "clip", "rollout")
                      if re.search(rf"^{k}:", text, re.MULTILINE)), "model")
         try:
             if kind != "model":
@@ -1062,6 +1063,22 @@ class RunStore:
         No `tokens_per_step`: a recogniser's batch is seconds of audio and a codec's is
         windows, and the dashboard prints "N tokens/step" only when the number means that.
         """
+        if kind == "rollout":         # G5c: two small parts over a frozen flow model, no optim:
+            from ..pictures.train_rollout import load_rollout_config
+            r = load_rollout_config(str(path))
+            reader = (f"reader from {r.reader_from}" if r.reader_from else
+                      f"reader {r.reader_steps:,} steps x {r.reader_batch}")
+            return {
+                "path": str(path.relative_to(self.root)), "kind": kind,
+                "arch": (f"find then carry forward over {r.flow} (frozen): a shape reader on its "
+                         f"given frames + learned dynamics ({r.dynamics_hidden} wide, "
+                         f"{r.dynamics_substeps} step(s) a frame)"),
+                "batch": f"{reader}; dynamics {r.dynamics_steps:,} steps x {r.dynamics_batch} clips",
+                "max_steps": (0 if r.reader_from else r.reader_steps) + r.dynamics_steps,
+                "lr": r.dynamics_lr, "schedule": "cosine", "grad_clip": 1.0,
+                "eval_every": r.eval_every, "ckpt_every": None,
+                "sources": [r.latents, f"reads {r.flow}"],
+            }
         if kind == "asr":
             from ..asr.config import load_asr_config
             cfg = load_asr_config(str(path))

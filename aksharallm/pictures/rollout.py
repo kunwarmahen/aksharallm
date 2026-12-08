@@ -1,0 +1,343 @@
+"""G5c, find then carry forward: read where the shapes are in the given frames, then roll
+those numbers forward with a learned physics, and draw from the result.
+
+Why this exists (docs/26 § Find, then carry forward). The state head reads every frame's patch
+states *averaged*, and an average keeps what is in a frame but not where: on the three given
+frames, which are clean pictures, its centres are 1.3-1.6 px off (median), and the exact
+simulator started from them keeps only 2-3% of colliding clips within 2 px, against 75% from
+the blob centres a plain reader finds. So the two halves are built, and measured, apart:
+
+* `ShapeReader` -- a detector over the frozen flow model's final patch states of a given frame:
+  for every patch, is a shape's centre in it, and where inside it. The `count` strongest patches
+  (no two neighbours) are the shapes. Position = the patch's centre plus a learned offset, so
+  "where" comes from which patch fired rather than from an average.
+* `Dynamics` -- an interaction network over the shapes' states (centre, velocity): every pair
+  of shapes sends a message, every shape adds its messages to what it knows and predicts its
+  change of velocity and a correction to its position. One call is one frame; rolled five
+  times from the last given frame. Taught by the simulator's states of the training clips;
+  it is told nothing of shapes, colours or walls.
+* `carry_forward` -- reader on the given frames, a straight line fitted through the three
+  readings (least squares, as `bounce.from_pixels`), dynamics from the last one.
+
+The rolled numbers fill a `state_cond` model's state tokens (`bounce-report --state-from
+rollout`), and `rollout-check` scores every combination of {truth, reader} x {exact simulator,
+learned dynamics} so a miss can be put on the half that made it.
+
+Read with: docs/26-pictures.md -- the chapter this implements; it ends with the order to read these files in.
+"""
+from __future__ import annotations
+
+import itertools
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from .flow import STATE_CENTRE, STATE_SCALE, state_pixels, state_units
+
+
+@dataclass
+class RolloutConfig:
+    name: str = "rollout-collide"
+    #: the frozen flow model whose hidden states the reader reads (and that draws from the result)
+    flow: str = "checkpoints/flow-collide-shapes-cond/ckpt_best.pt"
+    latents: str = "data/pictures/latents-ae-shapes-collide48k"
+    out_dir: str = "checkpoints/rollout-collide"
+    reader_steps: int = 3000
+    reader_batch: int = 64
+    reader_lr: float = 1e-3
+    reader_hidden: int = 256
+    dynamics_steps: int = 60000
+    dynamics_batch: int = 512
+    dynamics_lr: float = 1e-3
+    dynamics_hidden: int = 256
+    #: network steps per frame, each moving the shapes 1/K of their velocity (the simulator
+    #: takes 20): a bounce inside a frame is then a small local change, not one sharp jump
+    dynamics_substeps: int = 1
+    #: noise on the dynamics' starting state while training (the reader is not exact):
+    #: px on the centres, px/frame on the velocity (None = the same as the centres)
+    input_noise_px: float = 0.5
+    input_noise_vel_px: float | None = None
+    #: reuse a trained reader (another run's rollout.pt) and train only the dynamics
+    reader_from: str | None = None
+    eval_every: int = 1000
+    seed: int = 1337
+
+
+@dataclass
+class RolloutRunConfig:
+    """The YAML's shape: one top-level `rollout:` section (how the portal tells a run's kind)."""
+    rollout: RolloutConfig = field(default_factory=RolloutConfig)
+
+
+# ---- the reader -------------------------------------------------------------------------
+
+class ShapeReader(nn.Module):
+    """Per patch of a frame: a logit (is a shape's centre here?) and the centre's offset from
+    the patch's middle, in patches. `cell_px` = pixels per patch."""
+
+    def __init__(self, d_model: int, grid: int, cell_px: float, hidden: int = 256):
+        super().__init__()
+        self.grid, self.cell_px = grid, cell_px
+        self.net = nn.Sequential(nn.LayerNorm(d_model), nn.Linear(d_model, hidden), nn.SiLU(),
+                                 nn.Linear(hidden, hidden), nn.SiLU(), nn.Linear(hidden, 3))
+        r = torch.arange(grid, dtype=torch.float32)
+        mid = (r * cell_px + (cell_px - 1) / 2)          # pixel index of a patch's middle
+        self.register_buffer("mids", torch.stack(torch.meshgrid(mid, mid, indexing="ij"), -1)
+                             .reshape(grid * grid, 2), persistent=False)
+
+    def forward(self, hidden: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """`(..., grid^2, d)` -> logits `(..., grid^2)` and centres in pixels `(..., grid^2, 2)`."""
+        o = self.net(hidden.float())
+        off = torch.tanh(o[..., 1:]) * 0.75 * self.cell_px
+        return o[..., 0], self.mids + off
+
+    def targets(self, centres: torch.Tensor, present: torch.Tensor):
+        """Nominal centres `(B, T, S, 2)` pixels + `(B, S)` -> which patch holds each shape
+        `(B, T, S)` (row-major index) and the heat target `(B, T, grid^2)`."""
+        rc = ((centres + 0.5) / self.cell_px).floor().clamp(0, self.grid - 1).long()
+        cell = rc[..., 0] * self.grid + rc[..., 1]
+        heat = torch.zeros(*cell.shape[:2], self.grid * self.grid, device=centres.device)
+        pres = present[:, None, :].expand_as(cell).float()
+        # add, never overwrite: an absent slot adds 0 wherever its (meaningless) cell is
+        heat.scatter_add_(2, cell, pres)
+        return cell, heat.clamp_(max=1.0)
+
+    def loss(self, hidden: torch.Tensor, centres: torch.Tensor, present: torch.Tensor) -> tuple:
+        """BCE on the heat map (positives weighted up: two or three of 64) + squared error of
+        the centre read at each shape's own patch, in pixels."""
+        logits, where = self(hidden)
+        cell, heat = self.targets(centres, present)
+        bce = F.binary_cross_entropy_with_logits(
+            logits, heat, pos_weight=torch.tensor(float(self.grid * self.grid) / 3, device=logits.device))
+        got = torch.gather(where, 2, cell[..., None].expand(*cell.shape, 2))      # (B, T, S, 2)
+        m = present[:, None, :, None].float()
+        pos = (((got - centres) ** 2) * m).sum() / (m.sum() * 2).clamp(min=1)
+        return bce + pos / (self.cell_px ** 2) * 10, float(bce.detach()), float(pos.detach())
+
+    @torch.no_grad()
+    def read(self, hidden: torch.Tensor, counts) -> list[np.ndarray]:
+        """`(B, grid^2, d)` -> per frame, the `count` shapes' centres `(n, 2)` in pixels: the
+        strongest patches, none next to one already taken."""
+        logits, where = self(hidden)
+        out = []
+        for lg, wh, n in zip(logits.cpu(), where.cpu(), counts):
+            order, taken = torch.argsort(lg, descending=True).tolist(), []
+            for k in order:
+                r, c = divmod(k, self.grid)
+                if all(max(abs(r - rr), abs(c - cc)) > 1 for rr, cc in (divmod(j, self.grid) for j in taken)):
+                    taken.append(k)
+                if len(taken) == n:
+                    break
+            out.append(wh[taken].numpy())
+        return out
+
+
+# ---- the physics ------------------------------------------------------------------------
+
+class Dynamics(nn.Module):
+    """One frame forward for a set of shapes, `(B, S, 4)` in `state_units` (centre, velocity)
+    + `(B, S)` present, in `substeps` network steps. In each, every ordered pair sends a
+    message from what each knows and how they sit; a shape adds its messages to its own state
+    and predicts a change of velocity and a correction to the position, then moves 1/substeps
+    of its velocity. The last layer starts at zero, so an untrained one moves every shape on
+    in a straight line. `roll` reports each frame's velocity as the frame's displacement (as
+    the simulator's states and the drawing's tokens hold it) and carries the shapes' own
+    velocity on internally, which after a bounce inside a frame is not the same thing."""
+
+    def __init__(self, hidden: int = 256, substeps: int = 1):
+        super().__init__()
+        self.substeps = substeps
+        self.edge = nn.Sequential(nn.Linear(4 + 4 + 1, hidden), nn.SiLU(),
+                                  nn.Linear(hidden, hidden), nn.SiLU(), nn.Linear(hidden, hidden))
+        self.node = nn.Sequential(nn.Linear(4 + hidden, hidden), nn.SiLU(),
+                                  nn.Linear(hidden, hidden), nn.SiLU(), nn.Linear(hidden, 4))
+        nn.init.zeros_(self.node[-1].weight)
+        nn.init.zeros_(self.node[-1].bias)
+
+    def forward(self, s: torch.Tensor, present: torch.Tensor) -> torch.Tensor:
+        """One frame: `(B, S, 4)` -> `(B, S, 4)`, centre and the shapes' own velocity."""
+        K = self.substeps
+        p, v = s[..., :2], s[..., 2:]
+        for _ in range(K):
+            d = self._delta(torch.cat([p, v], -1), present)
+            v = v + d[..., 2:]
+            p = p + v / K + d[..., :2]
+        return torch.where(present[..., None], torch.cat([p, v], -1), s)
+
+    def _delta(self, s: torch.Tensor, present: torch.Tensor) -> torch.Tensor:
+        B, S, _ = s.shape
+        rel = s[:, None, :, :] - s[:, :, None, :]                      # [b, i, j] = s_j - s_i
+        dist = rel[..., :2].norm(dim=-1, keepdim=True)
+        e = self.edge(torch.cat([s[:, :, None].expand(B, S, S, 4), rel, dist], -1))
+        pair = present[:, :, None] & present[:, None, :] & ~torch.eye(S, dtype=torch.bool,
+                                                                       device=s.device)[None]
+        msg = (e * pair[..., None].float()).sum(2)
+        return self.node(torch.cat([s, msg], -1))
+
+    def roll(self, s: torch.Tensor, present: torch.Tensor, n: int) -> torch.Tensor:
+        """`n` frames forward: `(B, n, S, 4)`, each frame's centre and displacement."""
+        out = []
+        for _ in range(n):
+            nxt = self(s, present)
+            out.append(torch.cat([nxt[..., :2], nxt[..., :2] - s[..., :2]], -1))
+            s = nxt
+        return torch.stack(out, 1)
+
+
+def dynamics_loss(dyn: Dynamics, states: torch.Tensor, present: torch.Tensor, start: int,
+                  noise: float = 0.0, gen: torch.Generator | None = None,
+                  noise_vel: float | None = None) -> torch.Tensor:
+    """Roll from frame `start` of the simulator's states (`state_units`, `(B, T, S, 4)`) to the
+    end, against the states the simulator recorded; `noise` (units) on the starting centres
+    and `noise_vel` (default the same) on its velocity."""
+    s0 = states[:, start]
+    if noise > 0 or noise_vel:
+        nv = noise if noise_vel is None else noise_vel
+        scale = torch.tensor([noise, noise, nv, nv], device=s0.device)
+        s0 = s0 + torch.randn(s0.shape, generator=gen).to(s0.device) * scale
+    pred = dyn.roll(s0, present, states.shape[1] - 1 - start)
+    m = present[:, None, :, None].float()
+    return (((pred - states[:, start + 1:]) ** 2) * m).sum() / (m.sum() * 4 * pred.shape[1]).clamp(min=1)
+
+
+# ---- carrying forward ---------------------------------------------------------------------
+
+def _match(prev: np.ndarray, cur: np.ndarray) -> np.ndarray:
+    """`cur`'s rows reordered to follow `prev`'s (the cheapest pairing)."""
+    best = min(itertools.permutations(range(len(cur))),
+               key=lambda p: float(((cur[list(p)] - prev) ** 2).sum()))
+    return cur[list(best)]
+
+
+def fit_line(readings: list[np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
+    """Centres of the same shapes in consecutive frames (any order per frame) -> the fitted
+    centre in the LAST frame and the velocity (px per frame), least squares over the frames."""
+    P = [readings[0]]
+    for c in readings[1:]:
+        P.append(_match(P[-1], c))
+    P = np.stack(P)
+    tt = np.arange(len(P), dtype=float)[:, None, None]
+    v = ((tt - tt.mean()) * (P - P.mean(0))).sum(0) / ((tt - tt.mean()) ** 2).sum()
+    return P.mean(0) + v * (len(P) - 1 - tt.mean()), v
+
+
+def roll_exact(last: np.ndarray, v: np.ndarray, n: int) -> np.ndarray:
+    """The exact simulator from a centre and velocity: the next `n` centres `(n, k, 2)`."""
+    from .bounce import trajectory
+    path, _ = trajectory(last, v, frames=n + 1, collide=True)
+    return path[1:]
+
+
+@torch.no_grad()
+def roll_learned(dyn: Dynamics, last: np.ndarray, v: np.ndarray, n: int, slots: int) -> np.ndarray:
+    """The learned dynamics from a centre and velocity: `(n, k, 4)` pixels (centre, velocity)."""
+    k = len(last)
+    s = np.zeros((1, slots, 4), dtype=np.float32)
+    s[0, :k, :2], s[0, :k, 2:] = last, v
+    present = torch.zeros(1, slots, dtype=torch.bool)
+    present[0, :k] = True
+    dev = next(dyn.parameters()).device
+    out = dyn.roll(state_units(torch.from_numpy(s)).to(dev), present.to(dev), n)
+    return state_pixels(out.cpu())[0, :, :k].numpy()
+
+
+def state_from(given: np.ndarray, rolled: np.ndarray, slots: int, frames: int) -> np.ndarray:
+    """`(frames, slots, 4)` pixels as the report and the state tokens take them: the given
+    frames' centres (velocity: their displacement) then the rolled frames."""
+    c, k = len(given), given.shape[1]
+    out = np.zeros((frames, slots, 4), dtype=np.float32)
+    out[:c, :k, :2] = given
+    out[1:c, :k, 2:] = np.diff(given, axis=0)
+    out[0, :k, 2:] = out[1, :k, 2:] if c > 1 else 0
+    out[c:, :k, :rolled.shape[-1]] = rolled
+    if rolled.shape[-1] == 2:                     # centres only (the exact simulator)
+        prev = np.concatenate([given[-1:], rolled], 0)
+        out[c:, :k, 2:] = np.diff(prev, axis=0)
+    return out
+
+
+# ---- loading ------------------------------------------------------------------------------
+
+def save_parts(out_dir: Path, cfg: RolloutConfig, reader: ShapeReader, dyn: Dynamics, extra: dict):
+    from ..config import config_to_dict
+    out_dir.mkdir(parents=True, exist_ok=True)
+    torch.save({"config": config_to_dict(cfg), "reader": reader.state_dict(),
+                "reader_shape": {"grid": reader.grid, "cell_px": reader.cell_px,
+                                 "d_model": reader.net[1].in_features,
+                                 "hidden": reader.net[1].out_features},
+                "dynamics": dyn.state_dict(), "dynamics_hidden": dyn.edge[0].out_features,
+                "dynamics_substeps": dyn.substeps,
+                **extra}, out_dir / "rollout.pt")
+
+
+def load_parts(path: str | Path, device="cpu") -> tuple[ShapeReader, Dynamics, dict]:
+    p = Path(path)
+    if p.is_dir():
+        p = p / "rollout.pt"
+    blob = torch.load(p, map_location="cpu", weights_only=False)
+    rs = blob["reader_shape"]
+    reader = ShapeReader(rs["d_model"], rs["grid"], rs["cell_px"], rs["hidden"])
+    reader.load_state_dict(blob["reader"])
+    dyn = Dynamics(blob["dynamics_hidden"], blob.get("dynamics_substeps", 1))
+    dyn.load_state_dict(blob["dynamics"])
+    return reader.to(device).eval(), dyn.to(device).eval(), blob
+
+
+@torch.no_grad()
+def given_hidden(model, coder, true_clips: np.ndarray, captions: list[str], device, seed: int = 0):
+    """The frozen flow model's final patch states of the GIVEN frames, read as the sampler
+    first sees a clip (t = 0, the predicted frames pure noise, state tokens empty):
+    `(B, given, grid^2, d)`."""
+    from .bounce import context_latents
+    fc = model.fc
+    c = fc.context_frames
+    g = torch.Generator().manual_seed(seed)
+    x = torch.randn((len(true_clips), fc.frames, fc.channels, fc.image_size, fc.image_size),
+                    generator=g).to(device)
+    x[:, :c] = context_latents(coder, true_clips, fc, device)
+    _, hid = model(x, torch.zeros(len(x), device=device), model.condition(captions, device),
+                   want_hidden=True)
+    return hid[:, :c]
+
+
+@torch.no_grad()
+def carry_forward(model, coder, reader: ShapeReader, dyn: Dynamics, items: list[dict],
+                  true_clips: np.ndarray, device, batch: int = 64) -> list[dict]:
+    """Every test clip, every combination: per item a dict with `given` (the reader's centres
+    in the given frames, matched across frames), and states `(frames, slots, 4)` pixels for
+    `reader+learned`, `reader+exact`, `truth+learned` (truth = the simulator's own given state)."""
+    from .bounce import FRAMES, clip_state, phrase
+    fc = model.fc
+    c, S = fc.context_frames, fc.state_slots
+    out = []
+    for i in range(0, len(items), batch):
+        part = items[i:i + batch]
+        hid = given_hidden(model, coder, true_clips[i:i + batch],
+                           [phrase(it["fact"]) for it in part], device, seed=i)
+        for j, it in enumerate(part):
+            n = it["fact"]["count"]
+            reads = [reader.read(hid[j, t][None], [n])[0] for t in range(c)]
+            last, v = fit_line(reads)
+            P = [reads[0]]
+            for r in reads[1:]:
+                P.append(_match(P[-1], r))
+            given = np.stack(P)
+            true_st, _ = clip_state(it["fact"], it["seed"], S)
+            t_last, t_v = true_st[c - 1, :n, :2], true_st[c - 1, :n, 2:]
+            out.append({
+                "given": given,
+                "reader+learned": state_from(given, roll_learned(dyn, last, v, FRAMES - c, S), S, FRAMES),
+                "reader+exact": state_from(given, roll_exact(last, v, FRAMES - c), S, FRAMES),
+                "truth+learned": state_from(true_st[:c, :n, :2],
+                                            roll_learned(dyn, t_last, t_v, FRAMES - c, S), S, FRAMES),
+            })
+    return out
+
+
+__all__ = ["RolloutConfig", "ShapeReader", "Dynamics", "dynamics_loss", "fit_line", "roll_exact",
+           "roll_learned", "state_from", "carry_forward", "given_hidden", "load_parts",
+           "save_parts", "STATE_CENTRE", "STATE_SCALE"]
