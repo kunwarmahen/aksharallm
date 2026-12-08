@@ -820,6 +820,9 @@ def test_the_drawing_from_state_run_changes_one_key():
     a, s = flat("flow-collide-shapes-state0"), flat("flow-collide-shapes-cond")
     assert {k for k in a if a[k] != s[k]} == {"flow.state_cond"}
     assert s["flow.state_cond"] is True
+    c = flat("flow-collide-shapes-cond-sharp")
+    assert {k for k in s if s[k] != c[k]} == {"flow.state_cond_noise"}
+    assert c["flow.state_cond_noise"] < s["flow.state_cond_noise"]
 
 
 def test_the_state_tokens_are_a_set_and_change_the_velocity():

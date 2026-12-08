@@ -1,0 +1,14 @@
+# G5c, find then carry forward: rollout-collide-sub's dynamics were still improving at their
+# last step (worst centre error 1.34 px, p90 3.8), so this arm trains them further:
+# the same 5 network steps a frame, 3x the steps and 4x the batch (batch is free: 512 and 2048 both ~40 ms a step). Same reader (reused), same noise. Paired with rollout-collide-k10 by rollout-check.
+rollout:
+  name: rollout-collide-long
+  flow: checkpoints/flow-collide-shapes-cond/ckpt_best.pt
+  latents: data/pictures/latents-ae-shapes-collide48k
+  out_dir: checkpoints/rollout-collide-long
+  reader_from: checkpoints/rollout-collide/rollout.pt
+  dynamics_substeps: 5
+  dynamics_steps: 120000
+  dynamics_batch: 2048
+  input_noise_px: 0.3
+  input_noise_vel_px: 0.2
