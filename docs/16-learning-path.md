@@ -42,7 +42,7 @@ It fails in the safe direction: someone who did the work and reverted before pre
 button simply presses it once more. And red is deliberately *not* styled as an error — it is
 the middle of the exercise, and the panel says so.
 
-## The forty-one lessons
+## The forty-two lessons
 
 Filename order is the curriculum; the prereq graph is the constraint.
 
@@ -89,6 +89,7 @@ Filename order is the curriculum; the prereq graph is the constraint.
 | 39 | **collisions** | shapes that bounce off each other too: an elastic swap found by sub-steps | drop the approach test, and a pair that has just collided swaps back and sticks |
 | 40 | **bias-or-noise** | several draws per clip: is a miss the sampler's noise or the model's belief? | take the consensus from draw 0, and draws scattered around the answer fail like one draw |
 | 41 | **state-head** | a head regressing each shape's centre and velocity beside the picture, scored under the best shape-to-slot assignment | pick the assignment frame by frame, and slots that swap shapes at a collision look right |
+| 42 | **find-then-carry** | a per-patch reader finds each shape in the given frames (no two neighbouring patches), then a learned pairwise dynamics carries them forward | let the reader take neighbouring patches, and one shape is read twice while another goes missing |
 
 Most of the exercises are **real bugs from this repo** — they are in `PLAN.md`'s "Bugs found
 and fixed" list. `is_causal` during single-token decode masks away the entire KV cache: the
@@ -147,7 +148,7 @@ python -m aksharallm.learn reset [id]       # do one properly again
 same `learning/progress.json`, so the terminal and the browser never disagree about what you
 have done.
 
-The tab opens on the first unfinished unlocked lesson rather than a list of forty-one, locked
+The tab opens on the first unfinished unlocked lesson rather than a list of forty-two, locked
 lessons say what is missing rather than being merely greyed out, and three buttons hand off to
 the rest of the portal: **read the doc** (Docs tab), **open the file** (Code tab, where a
 local model will explain the lines before you break them), and **try it** (Playground, on the
@@ -157,7 +158,7 @@ probe the lesson is about).
 
 | # | file | what to look for |
 |---|---|---|
-| 1 | [`docs/lessons/01-data.md`](lessons/01-data.md) | one lesson, and the shape of all forty-one: frontmatter (`doc`, `files`, `verify`, `prereqs`, `minutes`), explanation, exercise. The `files:` list is this chapter's version of every other chapter's reading order |
+| 1 | [`docs/lessons/01-data.md`](lessons/01-data.md) | one lesson, and the shape of all forty-two: frontmatter (`doc`, `files`, `verify`, `prereqs`, `minutes`), explanation, exercise. The `files:` list is this chapter's version of every other chapter's reading order |
 | 2 | [`learn/lessons.py`](../aksharallm/learn/lessons.py) | `Lesson`, the frontmatter parser, the prereq graph, and `validate()` — every referenced doc and file exists, ids unique, no cycle |
 | 3 | [`learn/progress.py`](../aksharallm/learn/progress.py) | `learning/progress.json`, and the red-then-green state machine: a lesson completes only after its check has been seen failing *and* then passing |
 | 4 | [`learn/check.py`](../aksharallm/learn/check.py) | running one pytest node id and turning its output into something worth reading |

@@ -2188,6 +2188,8 @@ flowchart LR
 * **The shape reader** looks at every patch: a logit for "a shape's centre is here" and an offset
   inside the patch. It takes the `count` strongest patches, never two neighbours. On the given
   frames it is off by **0.31 px** (median of the worst frame), against the head's ~1.5.
+  It takes the `count` strongest patches but never two that touch, since one shape lights up
+  its neighbours too ([lesson 42](lessons/42-find-then-carry.md) lets it take them).
 * **A straight-line fit** through the three readings (matched across frames) gives each shape's
   position and velocity.
 * **The learned dynamics** is an interaction network: a message for every pair of shapes, then
@@ -2423,7 +2425,7 @@ Averaging the head's readings adds three (52): readings are matched slot by slot
 are averaged, and never with an empty slot; reading 0 uses the drawing's own noise and the rest
 the same given frames with fresh noise, and a state_cond model draws from the average; a head
 that only watches is averaged without changing the drawing. Five mutants red.
-Find, then carry forward adds `tests/test_rollout.py` (8): the reader's targets mark each shape's patch and an absent slot neither marks nor unmarks one; it takes the strongest patches but never two neighbours; a line fit through three readings in any order; untrained dynamics move straight, treat shapes as a set, and an absent shape neither moves nor pushes; the dynamics loss is zero for straight motion and ignores empty slots; the state handed to the drawing holds displacements; a rollout report draws from exactly those numbers (with an empty slot, which the first version of the test never built); sub-steps still start straight and report each frame's displacement.
+Find, then carry forward adds `tests/test_rollout.py` (8): the reader's targets mark each shape's patch and an absent slot neither marks nor unmarks one; it takes the strongest patches but never two neighbours; a line fit through three readings in any order; untrained dynamics move straight, treat shapes as a set, and an absent shape neither moves nor pushes; the dynamics loss is zero for straight motion and ignores empty slots; the state handed to the drawing holds displacements; a rollout report draws from exactly those numbers (with an empty slot, which the first version of the test never built); sub-steps still start straight and report each frame's displacement. Lesson 42 breaks the no-neighbours rule.
 
 G4b adds `tests/test_clip.py` (13): the reader on every scene and on a wrong size and place,
 a corpus that never draws its held-out combinations, scene captions round-tripping while shapes
