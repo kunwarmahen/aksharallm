@@ -82,4 +82,5 @@ harmful into useful. The next run (`flow-collide-shapes-cond`) feeds the head's 
 as tokens the drawing is made from, and keeps them empty on the head's own rows for the same
 reason: a head handed its answer copies it. Measured (2026-12-07): the drawings now track the
 head (colliding 12.1% drawn, 13.7% from its numbers) and, given the true numbers, reach 66.4%;
-the head itself is what is left to improve.
+the head itself is what is left to improve. Averaging eight readings of it changes nothing
+(`--head-reads 8`): trained at t = 0, it ignores the noise, so its error is bias, not noise.

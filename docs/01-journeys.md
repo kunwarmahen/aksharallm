@@ -935,7 +935,8 @@ centre and velocity, and `bounce-report flow-collide-shapes-cond --state-from tr
 closely the drawing follows the numbers it is given ([doc 26](26-pictures.md) § Drawing from the
 numbers). Measured 2026-12-07: the drawings follow the head (colliding 12.1% drawn, 13.7% from its
 numbers; 66.4% when handed the true numbers), but the head was no better than state0's, so the
-next thing to improve is the head itself.
+next thing to improve is the head itself. Averaging several readings of it (`bounce-report
+--head-reads 8`) changes nothing: its readings barely vary, so its error is bias.
 
 **How you know G2 worked:** first run, 56 minutes on the card: 99% of seen captions and 100% of
 the never-seen purple triangles drawn right, against 89% / 70% for the best G1, no copies.

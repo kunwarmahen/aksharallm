@@ -2144,6 +2144,28 @@ reads the given frames more directly (e.g. regressing the given frames' own cent
 rolling them forward), averaging several head reads (the bias/noise result says single draws
 carry ~40% noise), or training the head longer than the drawing.
 
+#### Averaging the head's readings: nothing to average (2026-12-07)
+
+`bounce-report --head-reads K` reads a `state_t0` head K times at t = 0, each time with the
+same given frames and fresh pure noise in the predicted ones (reading 0 is the drawing's own
+noise, so K = 1 is the old sampler exactly), matches every reading to the first slot by slot
+(`align_reads`: one assignment per clip, among the shapes that exist, never against the truth)
+and averages them (`read_head`). A `state_cond` model then draws from the average. No training;
+three reports in 23 minutes on the card. Within 2 px, colliding clips:
+
+| | 1 reading | 8 readings | 32 readings |
+|---|---|---|---|
+| cond, drawings | 12.1% | 12.1% (7–7) | 11.9% |
+| cond, head | 13.7% | 13.3% (6–8) | 13.2% |
+| state0, head | 16.6% | 16.6% (5–5) | |
+
+Seen clips move by 12–19 clips each way out of 900 (p ≥ 0.70). **The head's readings barely
+differ from one noise to the next**, so there is nothing for an average to remove: its error is
+almost all bias. That is what the `state_t0` training asks for (the head learns to answer from
+the given frames and ignore the pure-noise future), and it is the opposite of the drawings,
+where averaging eight *draws* doubled the colliding clips. So the head has to get better
+numbers, not steadier ones: reading the given frames more directly, or training it longer.
+
 ## Traps to keep
 
 1. **A score that borrows a name it does not earn.** There is no FID here: FID needs a
@@ -2194,7 +2216,7 @@ carry ~40% noise), or training the head longer than the drawing.
 | 21 | [`pictures/adversarial.py`](../aksharallm/pictures/adversarial.py) → `PatchDiscriminator`, `d_loss`, `g_loss`, `adaptive_weight` · [`measure.py`](../aksharallm/pictures/measure.py) → `sharpness` · [`photos.py`](../aksharallm/pictures/photos.py) → `recon_report`, `through` | sharper photos: the discriminator beside the pixel loss, its late start and adaptive weight in `train_ae.py`, and the fine-detail measure that says whether it worked |
 | 22 | [`pictures/video.py`](../aksharallm/pictures/video.py) → `render_clip`, `motion_of`, `judge_clip`, `encode_video_latents` · [`flow.py`](../aksharallm/pictures/flow.py) → `FlowModel.forward` (5-D input, `frame_emb`) | G5: the clip corpus as descriptions and seeds, the judge on every frame plus the centre's motion, every frame to the latent, and the flow model over eight frames in one sequence |
 | 23 | [`pictures/bounce.py`](../aksharallm/pictures/bounce.py) → `trajectory`, `state_of`, `judge`, `baseline` · [`flow.py`](../aksharallm/pictures/flow.py) → `flow_loss`, `sample` (`context_frames`) | G5b: the physics and its one rule about the given frames, the judge against the simulator, the two baselines, and the given frames held clean, fixed and loss-free. G5c: `_collide_path` (sub-steps, the approach test, the impulse), `CONTACT`, `CLEAN`, `held_out`'s colliding triangles, the `walls only` guess, `follows`, and the collide-angle world (`VERTICAL_DEG`, `shape-v`, `collides_vertically`). Several draws: `pool` (the bias/spread identity), `several`, `draws_report` (`DRAW_SEED`) |
-| 24 | [`flow.py`](../aksharallm/pictures/flow.py) → `state_loss`, `FlowModel.state_head`, `flow_loss(state=)`, `sample(states=)`, `noisy_cond`, `FlowModel.cond_tokens` · [`bounce.py`](../aksharallm/pictures/bounce.py) → `clip_state`, `corpus_states`, `head_verdict` · [`train_flow.py`](../aksharallm/pictures/train_flow.py) → `state_batch`, `evaluate` | the state head: one shape-to-slot assignment per clip and the first n slots, the head's loss on the same forward pass, val kept to the velocity, the head read halfway along the path, and judged like a drawing. The second try: `state_t0` (the rows put at t = 0 in `flow_loss`, the only ones the state loss reads), the read at the sampler's first step, and `evaluate`'s two passes |
+| 24 | [`flow.py`](../aksharallm/pictures/flow.py) → `state_loss`, `FlowModel.state_head`, `flow_loss(state=)`, `sample(states=)`, `noisy_cond`, `FlowModel.cond_tokens`, `read_head`, `align_reads` · [`bounce.py`](../aksharallm/pictures/bounce.py) → `clip_state`, `corpus_states`, `head_verdict` · [`train_flow.py`](../aksharallm/pictures/train_flow.py) → `state_batch`, `evaluate` | the state head: one shape-to-slot assignment per clip and the first n slots, the head's loss on the same forward pass, val kept to the velocity, the head read halfway along the path, and judged like a drawing. The second try: `state_t0` (the rows put at t = 0 in `flow_loss`, the only ones the state loss reads), the read at the sampler's first step, and `evaluate`'s two passes |
 | 24 | [`portal/pictures.py`](../aksharallm/portal/pictures.py) · [`static/js/pictures.js`](../aksharallm/portal/static/js/pictures.js) | the Pictures tab: reports with the gallery inlined (paths re-checked to sit inside `logs/pictures/`), compare, inline Draw, jobs through `portal/jobs.py` |
 
 Tests: `tests/test_pictures.py`. They cover the reader on every count × colour × shape, the
@@ -2321,6 +2343,10 @@ are handed empty tokens and the rest the noisy state (validation: the exact stat
 reads the head once at t = 0 with empty tokens and conditions every step on its first `count`
 slots, or on a given truth. Seven mutants red. One more (49) after the first launch died at the
 run's final validation: every `evaluate` call in `train_flow.main` must be handed the states.
+Averaging the head's readings adds three (52): readings are matched slot by slot before they
+are averaged, and never with an empty slot; reading 0 uses the drawing's own noise and the rest
+the same given frames with fresh noise, and a state_cond model draws from the average; a head
+that only watches is averaged without changing the drawing. Five mutants red.
 
 G4b adds `tests/test_clip.py` (13): the reader on every scene and on a wrong size and place,
 a corpus that never draws its held-out combinations, scene captions round-tripping while shapes
