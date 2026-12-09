@@ -78,4 +78,5 @@ alone:
 * the state head 12.4%
 
 Drawn from the reader-and-learned-motion numbers, colliding clips go 12.1 → **19.0%** and seen
-clips reach 45.2%. The drawing still loses about half of what its numbers carry.
+clips reach 45.2%. The drawing still loses about half of what its numbers carry. With ten
+sub-steps a frame (`rollout-collide-k10`) the numbers reach 39.1% and the drawings 22.5%.

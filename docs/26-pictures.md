@@ -2243,6 +2243,35 @@ there are two places left to gain, and both are measured: draw more faithfully f
 numbers, and close the learned dynamics' gap to the simulator (55.2% against 100 from a true
 start).
 
+### Better dynamics: longer, or finer? (run by day 2026-12-08)
+
+Two arms over the same reader, each at the same compute as the other and twice
+`rollout-collide-sub`'s: `rollout-collide-long` (five sub-steps a frame, 120k steps) and
+`rollout-collide-k10` (ten sub-steps a frame, 60k steps), both at batch 2,048 (free: the trainer
+is launch-bound). `rollout-check`, colliding clips within 2 px, numbers only:
+
+| | truth + learned | reader + learned | val, median worst px |
+|---|---|---|---|
+| sub (5 sub-steps, 30k) | 55.2 | 36.6 | 1.34 |
+| long (5 sub-steps, 120k) | **46.3** | 33.5 | 1.34 |
+| k10 (10 sub-steps, 60k) | 55.9 | **39.1** | 1.21 |
+
+**Training longer made it worse on the clips that matter**, while its training loss kept falling
+and its median error stayed put: the extra steps went to the easy, apart clips. Finer steps
+helped a little on everything. Neither closed the gap to the exact simulator (100 from a true
+start), so the dynamics network, not its training, is now the limit there.
+
+The day queue (`logs/queue/rollout-1208.sh`) picked k10 and drew `flow-collide-shapes-cond`
+from its numbers: colliding **19.0 → 22.5%** (41–22, p 0.02), seen 45.2 → 46.4% (p 0.24),
+purple triangles 30.0 → 36.7% (p 0.02), triangles colliding 8.3 → 6.7% (p 0.69). The drawing
+still keeps barely more than half of what it is handed: 22.5% drawn against 39.1% in the numbers
+(111–20, p 2e-16), and on triangles colliding 6.7 against 31.7%.
+
+**Next, queued for the night of 2026-12-09:** `flow-collide-shapes-cond-sharp`, the same model
+trained with its state tokens noised by 0.3 px instead of 1.5, so it learns to trust them. It is
+reported from the true numbers (the cond model: 66.4%) and from k10's, paired against cond
+(`logs/queue/sharp-1209.sh`).
+
 ## Traps to keep
 
 1. **A score that borrows a name it does not earn.** There is no FID here: FID needs a

@@ -942,7 +942,9 @@ trains a per-patch shape reader on the frozen model's given frames plus a learne
 `python -m aksharallm.pictures rollout-check rollout-collide-sub` scores those numbers alone,
 and `bounce-report flow-collide-shapes-cond --state-from rollout --rollout rollout-collide-sub`
 draws from them: colliding 12.1 → **19.0%** within 2 px, seen 45.2% (doc 26 § Find, then carry
-forward; Pictures tab → Find, then carry forward).
+forward; Pictures tab → Find, then carry forward). Ten sub-steps a frame
+(`configs/rollout-collide-k10.yaml`) make better numbers (39.1%) and drawings (22.5%); training
+the five-step version four times as long made it worse (doc 26 § Better dynamics).
 
 **How you know G2 worked:** first run, 56 minutes on the card: 99% of seen captions and 100% of
 the never-seen purple triangles drawn right, against 89% / 70% for the best G1, no copies.
