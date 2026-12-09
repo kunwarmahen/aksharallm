@@ -182,7 +182,10 @@ def main(argv=None) -> int:
         torch.nn.utils.clip_grad_norm_(dyn.parameters(), 1.0)
         opt.step()
         if step % 500 == 0 or step == cfg.dynamics_steps - 1:
-            line = {"part": "dynamics", "step": step, "loss": float(loss.detach()), "lr": lr, "time": time.time()}
+            sps = (time.time() - t0) / step if step else None
+            line = {"part": "dynamics", "step": step, "loss": float(loss.detach()), "lr": lr,
+                    "time": time.time(), "elapsed": time.time() - t0, "s_per_step": sps,
+                    "eta_s": None if sps is None else (cfg.dynamics_steps - 1 - step) * sps}
             msg = f"dynamics step {step:>5}  loss {float(loss.detach()):.6f}"
             if cfg.eval_every and step and (step % (cfg.eval_every * 4) == 0 or step == cfg.dynamics_steps - 1):
                 med, p90 = dynamics_val(dyn.eval(), states, masks, val_idx, c - 1, device)

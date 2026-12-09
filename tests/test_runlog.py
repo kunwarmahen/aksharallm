@@ -28,3 +28,19 @@ def test_a_sessions_closing_evaluation_counts_as_a_validation_point():
     assert runlog.series(both)["val_step"] == [5500, 5999]
     # A session record with no step is still never read as an eval on its own.
     assert runlog.val_records([{"event": "session_end", "final_val_loss": 1.0}]) == []
+
+
+def test_seconds_per_step_is_derived_from_row_times_when_not_logged():
+    # The rollout trainer stamped `time` on every row and logged no s_per_step, so the
+    # dashboard had no ETA. Derive it from the last two rows of one stretch, never across a
+    # change of part (its step count restarts) or a session bracket (a resume's gap).
+    from aksharallm.train import runlog
+    rows = [{"part": "dynamics", "step": 0, "loss": 1.0, "time": 100.0},
+            {"part": "dynamics", "step": 500, "loss": 0.5, "time": 160.0}]
+    assert abs(runlog.latest(rows)["s_per_step"] - 0.12) < 1e-9
+    assert runlog.latest(rows + [{"event": "session_start"}])["s_per_step"] is None
+    mixed = [{"part": "reader", "step": 900, "loss": 1.0, "time": 100.0},
+             {"part": "dynamics", "step": 1000, "loss": 1.0, "time": 101.0}]
+    assert runlog.latest(mixed)["s_per_step"] is None
+    logged = [dict(rows[0]), dict(rows[1], s_per_step=0.5)]
+    assert runlog.latest(logged)["s_per_step"] == 0.5

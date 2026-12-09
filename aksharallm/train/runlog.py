@@ -260,6 +260,26 @@ def series(records: Iterable[dict], max_points: int = 2000) -> dict[str, Any]:
     return out
 
 
+def _derived_s_per_step(records: list[dict]) -> float | None:
+    """Seconds per step from the wall-clock `time` of the last two step rows, for a trainer
+    that stamps its rows but does not log `s_per_step` (the picture-line rollout trainer did
+    not, so its dashboard had no ETA while every number needed for one was in the log).
+
+    Only two rows of one stretch count: same `part` (a trainer in parts restarts its step
+    count), steps rising, and no session bracket between them (a resume's gap is not a step).
+    """
+    prev = cur = None
+    for r in records:
+        if r.get("event") in ("session_start", "session_end"):
+            prev = cur = None
+        elif is_step_record(r) and isinstance(r.get("time"), (int, float)):
+            prev, cur = cur, r
+    if not (prev and cur) or prev.get("part") != cur.get("part"):
+        return None
+    ds, dt = cur["step"] - prev["step"], cur["time"] - prev["time"]
+    return dt / ds if ds > 0 and dt > 0 else None
+
+
 def latest(records: Iterable[dict]) -> dict:
     """The newest reading of each thing worth a number on a dashboard.
 
@@ -282,7 +302,7 @@ def latest(records: Iterable[dict]) -> dict:
         "grad_norm": last.get("grad_norm"),
         "tok_per_sec": last.get("tok_per_sec"),
         "mfu": last.get("mfu"),
-        "s_per_step": last.get("s_per_step"),
+        "s_per_step": last.get("s_per_step") or _derived_s_per_step(records),
         # DPO's and GRPO's headline numbers. A pretraining run simply has none of them.
         "acc": last.get("acc"),
         "reward": last.get("reward"),
