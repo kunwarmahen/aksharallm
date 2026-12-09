@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import time
 from pathlib import Path
 
@@ -117,6 +118,22 @@ def main(argv=None) -> int:
             raise SystemExit(f"{cfg.reader_from}'s reader read {rb['flow']}, not {cfg.flow}")
     dyn = Dynamics(cfg.dynamics_hidden, cfg.dynamics_substeps).to(device)
     logf = open(out_dir / "train_log.jsonl", "a")
+    # The run contract every trainer here keeps, so the portal sees a live run (not "idle")
+    # and has a step budget for progress and ETA: our pid in the run directory, and a
+    # session_start/session_end bracket. Steps restart at 0 for the dynamics part, so
+    # max_steps counts both parts and progress is exact when the reader is borrowed
+    # (reader_from), which is how these runs are made.
+    from ..train.pretrain import claim_pid_file
+    claim_pid_file(out_dir)
+    run_t0 = time.time()
+    total = (0 if cfg.reader_from else cfg.reader_steps) + cfg.dynamics_steps
+
+    def log_session(event: str, **kw):
+        logf.write(json.dumps({"event": event, "time": time.time(), "run": cfg.name, **kw}) + "\n")
+        logf.flush()
+
+    log_session("session_start", pid=os.getpid(), start_step=0, max_steps=total,
+                objective="rollout", batch_size=cfg.dynamics_batch)
     print(f"=== {cfg.name} ===")
     print(f"reads      {cfg.flow} (frozen): the final patch states of its {c} given frames, "
           f"{fc.grid}x{fc.grid} patches of {cell_px:g} px")
@@ -198,6 +215,8 @@ def main(argv=None) -> int:
     dm, dp = dynamics_val(dyn, states, masks, val_idx, c - 1, device)
     save_parts(out_dir, cfg, reader, dyn, {"flow": cfg.flow, "reader_val_px": rv,
                                            "dynamics_val_px": dm, "dynamics_val_p90_px": dp})
+    log_session("session_end", reason="max_steps", last_step=cfg.dynamics_steps - 1,
+                trained_to=cfg.dynamics_steps - 1, elapsed=time.time() - run_t0)
     print(f"\nreader: worst given-frame error on val, median {rv:.2f} px "
           f"(the state head on the same frames: ~1.5)")
     print(f"dynamics: rolled from the simulator's state at frame {c}, worst centre error over the "

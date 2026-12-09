@@ -59,6 +59,7 @@ TRAINERS: tuple[str, ...] = (
     "aksharallm.pictures.train_ae",
     "aksharallm.pictures.train_clip",
     "aksharallm.pictures.train_rollout",
+    "aksharallm.pictures.train_rollout",
 )
 
 #: Every shell script that pre-flights a run and publishes `launch.pid` / `launch.meta`.

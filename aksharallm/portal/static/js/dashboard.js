@@ -101,8 +101,9 @@ function renderProgress(s) {
    * progress* is executing the old code, and so is every log already on disk, and neither
    * should have to be restarted to get an ETA back. `s_per_step` and `max_steps` are enough:
    * it is the same arithmetic the trainer does. */
-  const etaS = last.eta_s ?? (last.s_per_step != null && last.max_steps != null
-    && s.step != null ? Math.max(0, (last.max_steps - s.step) * last.s_per_step) : null);
+  const maxSteps = last.max_steps ?? s.max_steps;   // the config's budget when no session said
+  const etaS = last.eta_s ?? (last.s_per_step != null && maxSteps != null
+    && s.step != null ? Math.max(0, (maxSteps - s.step) * last.s_per_step) : null);
   $('#eta').textContent = s.phase === 'idle' || etaS == null ? '–' : fmt.dur(etaS);
   $('#meter-fill').style.width = `${(pct || 0) * 100}%`;
 
