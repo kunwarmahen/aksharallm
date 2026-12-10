@@ -136,3 +136,37 @@ def test_substeps_still_start_straight_and_report_displacement():
     assert torch.allclose(out[..., 2:], out[..., :2] - prev, atol=1e-6)
     inner = dyn(s, present)
     assert not torch.allclose(inner[..., 2:], out[:, 0, :, 2:])      # its own velocity is not that
+
+
+def test_numbers_are_made_beside_the_readers_model_and_drawn_by_another(monkeypatch):
+    """The reader reads the hidden states of the flow model it was trained beside, so when a
+    different model draws (cond-sharp drawing from numbers read over cond), carry_forward must
+    run on the reader's model and coder, and the drawing model gets exactly those numbers."""
+    from aksharallm.pictures import bounce as Bo
+    calls, seen = {}, {}
+
+    def fake_carry(model, coder, reader, dyn, items, true, device):
+        calls["model"], calls["coder"] = model, coder
+        return [{"reader+learned": np.full((Bo.FRAMES, 3, 4), 7.0, np.float32)} for _ in items]
+    monkeypatch.setattr(R, "carry_forward", fake_carry)
+
+    def fake_draw_from(model, tok, items, **kw):
+        seen["model"], seen["given"] = model, kw["given_states"]
+        z = np.zeros((len(items), Bo.FRAMES, 64, 64, 3), np.uint8)
+        return z, z
+    monkeypatch.setattr(Bo, "draw_from", fake_draw_from)
+    monkeypatch.setattr(Bo, "score", lambda *a, **k: {})
+    monkeypatch.setattr(Bo, "render_bounce", lambda *a, **k: np.zeros((Bo.FRAMES, 64, 64, 3), np.uint8))
+
+    class M:
+        def __init__(self):
+            from aksharallm.pictures.flow import FlowConfig
+            self.fc = FlowConfig(context_frames=3, state_cond=True)
+    drawer, readers_model = M(), M()
+    Bo.report(drawer, "drawer-coder", n_seen=4, n_each=0, world="collide", state_from="rollout",
+              rollout=("reader", "dyn", readers_model, "reader-coder"))
+    assert calls["model"] is readers_model and calls["coder"] == "reader-coder"
+    assert seen["model"] is drawer and np.all(seen["given"] == 7.0)
+    Bo.report(drawer, "drawer-coder", n_seen=4, n_each=0, world="collide", state_from="rollout",
+              rollout=("reader", "dyn"))
+    assert calls["model"] is drawer and calls["coder"] == "drawer-coder"

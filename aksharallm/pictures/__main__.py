@@ -802,10 +802,20 @@ def cmd_bounce_report(args) -> int:
         from .rollout import load_parts
         reader, dyn, rblob = load_parts(_root() / "checkpoints" / args.rollout
                                         if not Path(args.rollout).exists() else args.rollout, device)
-        if Path(rblob["flow"]).resolve() != Path(path).resolve():
-            raise SystemExit(f"{args.rollout}'s reader was trained on {rblob['flow']}'s hidden "
-                             f"states, not {path}'s")
         rollout = (reader, dyn)
+        if Path(rblob["flow"]).resolve() != Path(path).resolve():
+            # The reader reads the hidden states of the model it was trained beside, so the
+            # numbers are made there; any model that draws from the state can then draw from
+            # them (the numbers do not depend on who draws).
+            _, rmodel, rcoder, _ = _load_video_model(rblob["flow"], device, predict=True)
+            if (rmodel.fc.context_frames, rmodel.fc.state_slots) != \
+                    (model.fc.context_frames, model.fc.state_slots):
+                raise SystemExit(f"{args.rollout}'s numbers are for {rmodel.fc.context_frames} "
+                                 f"given frames and {rmodel.fc.state_slots} slots; "
+                                 f"{path} draws from {model.fc.context_frames} and "
+                                 f"{model.fc.state_slots}")
+            print(f"numbers from {args.rollout} over {rblob['flow']}; drawn by {path}")
+            rollout = (reader, dyn, rmodel, rcoder)
     if args.state_from == "truth" and args.draws > 1:
         raise SystemExit("--state-from truth is a one-draw check; drop --draws")
     if args.head_reads > 1:

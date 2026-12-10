@@ -739,8 +739,12 @@ def report(model, tokenizer, *, n_seen: int = 900, n_each: int = 120, guidance: 
         if rollout is None:
             raise ValueError("state_from='rollout' needs rollout=(reader, dynamics)")
         true0 = np.stack([render_bounce(it["fact"], it["seed"]) for it in items])
+        # rollout = (reader, dynamics) over this model, or (reader, dynamics, the model the
+        # reader was trained beside, its coder) when another model draws from the numbers
+        reader, dyn = rollout[:2]
+        rmodel, rcoder = rollout[2:] if len(rollout) == 4 else (model, tokenizer)
         given_states = np.stack([r["reader+learned"] for r in
-                                 carry_forward(model, tokenizer, *rollout, items, true0, device)])
+                                 carry_forward(rmodel, rcoder, reader, dyn, items, true0, device)])
     true, drawn = draw_from(model, tokenizer, items, guidance=guidance, seed=seed, steps=steps,
                             device=device, batch=batch, states=states, state_from=state_from,
                             head_reads=head_reads, given_states=given_states)
