@@ -20,7 +20,8 @@ import numpy as np
 import torch
 
 from ..config import load_into
-from .rollout import Dynamics, RolloutConfig, RolloutRunConfig, ShapeReader, dynamics_loss, save_parts
+from .rollout import (RolloutConfig, RolloutRunConfig, ShapeReader, dynamics_loss, make_dynamics,
+                      save_parts)
 
 
 def load_rollout_config(path, overrides=None) -> RolloutConfig:
@@ -116,7 +117,7 @@ def main(argv=None) -> int:
         reader, _, rb = load_parts(cfg.reader_from, device)
         if Path(rb["flow"]).resolve() != Path(cfg.flow).resolve():
             raise SystemExit(f"{cfg.reader_from}'s reader read {rb['flow']}, not {cfg.flow}")
-    dyn = Dynamics(cfg.dynamics_hidden, cfg.dynamics_substeps).to(device)
+    dyn = make_dynamics(cfg.dynamics_kind, cfg.dynamics_hidden, cfg.dynamics_substeps).to(device)
     logf = open(out_dir / "train_log.jsonl", "a")
     # The run contract every trainer here keeps, so the portal sees a live run (not "idle")
     # and has a step budget for progress and ETA: our pid in the run directory, and a
@@ -141,7 +142,7 @@ def main(argv=None) -> int:
           + (f"from {cfg.reader_from} (not trained here)" if cfg.reader_from else
              f"{cfg.reader_steps} steps x {cfg.reader_batch}"))
     print(f"dynamics   {sum(q.numel() for q in dyn.parameters()) / 1e3:.0f}K params, "
-          f"{cfg.dynamics_substeps} network step(s) a frame, "
+          f"{cfg.dynamics_kind}, {cfg.dynamics_substeps} network step(s) a frame, "
           f"{cfg.dynamics_steps} steps x {cfg.dynamics_batch}, rolled from frame {c} to the end "
           f"(noise {cfg.input_noise_px} px on the start)")
     print(f"corpus     {len(train_ds):,} train / {len(val_ds):,} val clips ({cfg.latents})")

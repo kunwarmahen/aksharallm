@@ -57,6 +57,10 @@ class RolloutConfig:
     #: network steps per frame, each moving the shapes 1/K of their velocity (the simulator
     #: takes 20): a bounce inside a frame is then a small local change, not one sharp jump
     dynamics_substeps: int = 1
+    #: "pairs": every pair of shapes sends a free message (`Dynamics`); "contact": a pair acts
+    #: only through a learned contact gate, along the line between centres, equal and
+    #: opposite (`ContactDynamics`, docs/26 § A dynamics that waits for contact)
+    dynamics_kind: str = "pairs"
     #: noise on the dynamics' starting state while training (the reader is not exact):
     #: px on the centres, px/frame on the velocity (None = the same as the centres)
     input_noise_px: float = 0.5
@@ -188,6 +192,74 @@ class Dynamics(nn.Module):
         return torch.stack(out, 1)
 
 
+class ContactDynamics(Dynamics):
+    """`Dynamics` with the physics' shape and none of its numbers (docs/26 § A dynamics that
+    waits for contact). The breakdown showed the free pair messages bend the shapes' paths
+    before they touch (0.36 px off at contact against 0.18 near walls) and push them across the
+    line of centres after (0.18 px/frame). Here, per sub-step:
+
+    * every pair `(i, j)` exchanges one learned scalar `g` along the unit line between them,
+      `u = (p_i - p_j)/|p_i - p_j|`: `v_i -= g u`, `v_j += g u`. Equal and opposite, so momentum
+      is kept and nothing acts across the line, whatever `g` learns. `g` reads only what is
+      symmetric in the pair (distance, approach speed along `u`, relative speed), so `g_ij ==
+      g_ji` and swapping two shapes swaps their outputs;
+    * `g` is multiplied by a learned contact gate `sigmoid((r0 - dist) / w)`: a pair far apart
+      cannot act at all. `r0` starts at 24 px and `w` at 2 px; where contact is, is learned;
+    * walls stay a learned per-shape term that sees only the shape's own state (no partner);
+    * both learned outputs start at zero, so an untrained one moves straight, as `Dynamics`.
+
+    The simulator's own rule is `g = (v_i - v_j) . u` inside 18.5 px while approaching; nothing
+    here is told that."""
+
+    def __init__(self, hidden: int = 256, substeps: int = 1):
+        nn.Module.__init__(self)
+        self.substeps = substeps
+        self.hidden = hidden
+        self.pair = nn.Sequential(nn.Linear(3, hidden), nn.SiLU(), nn.Linear(hidden, hidden), nn.SiLU(),
+                                  nn.Linear(hidden, 1))
+        self.wall = nn.Sequential(nn.Linear(4, hidden), nn.SiLU(), nn.Linear(hidden, hidden), nn.SiLU(),
+                                  nn.Linear(hidden, 4))
+        for net in (self.pair, self.wall):
+            nn.init.zeros_(net[-1].weight)
+            nn.init.zeros_(net[-1].bias)
+        self.r0 = nn.Parameter(torch.tensor(24.0 / STATE_SCALE))            # state units
+        self.log_w = nn.Parameter(torch.tensor(float(np.log(2.0 / STATE_SCALE))))
+
+    def gate(self, dist: torch.Tensor) -> torch.Tensor:
+        return torch.sigmoid((self.r0 - dist) / self.log_w.exp())
+
+    def impulse(self, p: torch.Tensor, v: torch.Tensor, present: torch.Tensor) -> torch.Tensor:
+        """`(B, S, 2)`: each shape's change of velocity from its partners this sub-step."""
+        S = p.shape[1]
+        d = p[:, :, None] - p[:, None, :]                                   # [b, i, j] = p_i - p_j
+        dist = d.norm(dim=-1, keepdim=True).clamp(min=1e-6)
+        u = d / dist
+        rel = v[:, :, None] - v[:, None, :]
+        a = (rel * u).sum(-1, keepdim=True)                                 # symmetric in (i, j)
+        g = self.pair(torch.cat([dist, a, rel.norm(dim=-1, keepdim=True)], -1)) * self.gate(dist)
+        pair = present[:, :, None] & present[:, None, :] & ~torch.eye(S, dtype=torch.bool,
+                                                                       device=p.device)[None]
+        return -(g * u * pair[..., None].float()).sum(2)
+
+    def forward(self, s: torch.Tensor, present: torch.Tensor) -> torch.Tensor:
+        K = self.substeps
+        p, v = s[..., :2], s[..., 2:]
+        for _ in range(K):
+            w = self.wall(torch.cat([p, v], -1))
+            v = v + self.impulse(p, v, present) + w[..., 2:]
+            p = p + v / K + w[..., :2]
+        return torch.where(present[..., None], torch.cat([p, v], -1), s)
+
+
+DYNAMICS = {"pairs": Dynamics, "contact": ContactDynamics}
+
+
+def make_dynamics(kind: str, hidden: int, substeps: int) -> Dynamics:
+    if kind not in DYNAMICS:
+        raise ValueError(f"dynamics_kind {kind!r}: one of {', '.join(DYNAMICS)}")
+    return DYNAMICS[kind](hidden, substeps)
+
+
 def dynamics_loss(dyn: Dynamics, states: torch.Tensor, present: torch.Tensor, start: int,
                   noise: float = 0.0, gen: torch.Generator | None = None,
                   noise_vel: float | None = None) -> torch.Tensor:
@@ -269,7 +341,9 @@ def save_parts(out_dir: Path, cfg: RolloutConfig, reader: ShapeReader, dyn: Dyna
                 "reader_shape": {"grid": reader.grid, "cell_px": reader.cell_px,
                                  "d_model": reader.net[1].in_features,
                                  "hidden": reader.net[1].out_features},
-                "dynamics": dyn.state_dict(), "dynamics_hidden": dyn.edge[0].out_features,
+                "dynamics": dyn.state_dict(),
+                "dynamics_hidden": getattr(dyn, "hidden", None) or dyn.edge[0].out_features,
+                "dynamics_kind": "contact" if isinstance(dyn, ContactDynamics) else "pairs",
                 "dynamics_substeps": dyn.substeps,
                 **extra}, out_dir / "rollout.pt")
 
@@ -282,7 +356,8 @@ def load_parts(path: str | Path, device="cpu") -> tuple[ShapeReader, Dynamics, d
     rs = blob["reader_shape"]
     reader = ShapeReader(rs["d_model"], rs["grid"], rs["cell_px"], rs["hidden"])
     reader.load_state_dict(blob["reader"])
-    dyn = Dynamics(blob["dynamics_hidden"], blob.get("dynamics_substeps", 1))
+    dyn = make_dynamics(blob.get("dynamics_kind", "pairs"), blob["dynamics_hidden"],
+                        blob.get("dynamics_substeps", 1))
     dyn.load_state_dict(blob["dynamics"])
     return reader.to(device).eval(), dyn.to(device).eval(), blob
 
@@ -516,4 +591,4 @@ def dynamics_breakdown(dyn: Dynamics, items: list[dict], given: int, slots: int,
 __all__ = ["RolloutConfig", "ShapeReader", "Dynamics", "dynamics_loss", "fit_line", "roll_exact",
            "roll_learned", "state_from", "carry_forward", "given_hidden", "load_parts",
            "save_parts", "learned_states", "first_event", "breakdown_clip", "dynamics_breakdown",
-           "ARMS", "NUDGES", "nudged", "STATE_CENTRE", "STATE_SCALE"]
+           "ARMS", "NUDGES", "ContactDynamics", "make_dynamics", "DYNAMICS", "nudged", "STATE_CENTRE", "STATE_SCALE"]

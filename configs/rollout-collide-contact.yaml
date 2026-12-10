@@ -1,0 +1,19 @@
+# G5c, a dynamics that waits for contact (docs/26 § A dynamics that waits for contact).
+# dynamics-check on rollout-collide-k10 showed its free pair messages bend the shapes' paths
+# before they touch (0.36 px off at contact, 0.18 near walls) and push them across the line of
+# centres after it (0.18 px/frame), where a quarter of a pixel already loses 18% of colliding
+# clips. This arm is k10 with ONE key changed: a pair acts only through a learned contact gate,
+# along the line between the two centres, equal and opposite. Same reader (reused), sub-steps,
+# steps, batch and start noise, so dynamics-check and rollout-check pair it with k10 directly.
+rollout:
+  name: rollout-collide-contact
+  flow: checkpoints/flow-collide-shapes-cond/ckpt_best.pt
+  latents: data/pictures/latents-ae-shapes-collide48k
+  out_dir: checkpoints/rollout-collide-contact
+  reader_from: checkpoints/rollout-collide/rollout.pt
+  dynamics_kind: contact
+  dynamics_substeps: 10
+  dynamics_steps: 60000
+  dynamics_batch: 2048
+  input_noise_px: 0.3
+  input_noise_vel_px: 0.2

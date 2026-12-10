@@ -264,3 +264,80 @@ def test_the_portal_lists_dynamics_checks_and_starts_one_only_for_a_real_rollout
     assert seen[-1] == ["dynamics-check", "r", "--device", "cpu"]
     with pytest.raises(JobError, match="no rollout run"):
         p.start({"kind": "dynamics-check", "rollout": "nope"})
+
+
+# ---- a dynamics that waits for contact (dynamics_kind: contact) -------------------------------
+
+def _random_contact(seed=0, wall=False):
+    torch.manual_seed(seed)
+    dyn = R.ContactDynamics(16, substeps=1).eval()
+    for net in (dyn.pair,) + ((dyn.wall,) if wall else ()):
+        torch.nn.init.normal_(net[-1].weight, std=0.5)
+        torch.nn.init.normal_(net[-1].bias, std=0.5)
+    return dyn
+
+
+def _px(rows):
+    return state_units(torch.tensor([rows], dtype=torch.float32))
+
+
+def test_untrained_contact_dynamics_move_in_a_straight_line():
+    dyn = R.ContactDynamics(16).eval()
+    s = _px([[30, 20, 0, 3], [32, 40, 0, -3], [10, 10, 2, 2]])
+    out = dyn(s, torch.tensor([[True, True, True]]))
+    assert torch.allclose(out[..., :2], s[..., :2] + s[..., 2:], atol=1e-6)
+
+
+def test_two_shapes_in_contact_exchange_along_the_line_and_keep_their_momentum():
+    dyn = _random_contact()
+    s = _px([[30, 24, 1.0, 3.0], [34, 40, -0.5, -2.0]])           # 16.5 px apart: inside the gate
+    present = torch.tensor([[True, True]])
+    dv = dyn(s, present)[0, :, 2:] - s[0, :, 2:]
+    assert dv.abs().max() > 1e-3                                    # it does act
+    assert torch.allclose(dv.sum(0), torch.zeros(2), atol=1e-6)     # equal and opposite
+    u = (s[0, 0, :2] - s[0, 1, :2]) / (s[0, 0, :2] - s[0, 1, :2]).norm()
+    across = torch.stack([-u[1], u[0]])
+    assert torch.allclose(dv @ across, torch.zeros(2), atol=1e-6)   # nothing across the line
+
+
+def test_shapes_far_apart_do_not_touch_each_other():
+    dyn = _random_contact()
+    s = _px([[10, 10, 3.0, 3.0], [54, 54, -3.0, -3.0]])            # 62 px apart
+    out = dyn(s, torch.tensor([[True, True]]))
+    assert torch.allclose(out[..., 2:], s[..., 2:], atol=1e-6)
+
+
+def test_contact_dynamics_treat_shapes_as_a_set_and_an_absent_one_does_nothing():
+    dyn = _random_contact(wall=True)
+    s = _px([[30, 24, 1.0, 3.0], [34, 40, -0.5, -2.0], [20, 30, 2.0, 0.0]])
+    pr = torch.tensor([[True, True, True]])
+    perm = [2, 0, 1]
+    assert torch.allclose(dyn(s, pr)[0, perm], dyn(s[:, perm], pr)[0], atol=1e-5)
+    pr2 = torch.tensor([[True, True, False]])
+    assert torch.allclose(dyn(s, pr2)[0, :2], dyn(s[:, :2], pr2[:, :2])[0], atol=1e-6)
+    assert torch.equal(dyn(s, pr2)[0, 2], s[0, 2])
+
+
+def test_a_saved_contact_dynamics_loads_as_one(tmp_path):
+    dyn = _random_contact(wall=True)
+    dyn.substeps = 3
+    reader = R.ShapeReader(d_model=8, grid=8, cell_px=8.0, hidden=16)
+    R.save_parts(tmp_path, R.RolloutConfig(dynamics_kind="contact", dynamics_hidden=16), reader,
+                 dyn, {"flow": "x"})
+    _, back, blob = R.load_parts(tmp_path)
+    assert isinstance(back, R.ContactDynamics) and back.substeps == 3 and blob["dynamics_kind"] == "contact"
+    s = _px([[30, 24, 1.0, 3.0], [34, 40, -0.5, -2.0]])
+    pr = torch.tensor([[True, True]])
+    assert torch.equal(back(s, pr), dyn(s, pr))
+    with pytest.raises(ValueError, match="dynamics_kind"):
+        R.make_dynamics("springs", 16, 1)
+
+
+def test_the_contact_run_is_k10_with_one_key_changed():
+    from aksharallm.config import config_to_dict
+    from aksharallm.pictures.train_rollout import load_rollout_config
+    a = config_to_dict(load_rollout_config("configs/rollout-collide-k10.yaml"))
+    b = config_to_dict(load_rollout_config("configs/rollout-collide-contact.yaml"))
+    for d in (a, b):
+        d.pop("name"), d.pop("out_dir")
+    assert {k for k in a if a[k] != b[k]} == {"dynamics_kind"} and b["dynamics_kind"] == "contact"

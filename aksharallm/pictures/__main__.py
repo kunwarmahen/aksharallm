@@ -986,8 +986,9 @@ def cmd_dynamics_check(args) -> int:
     t0 = time.time()
     out = dynamics_breakdown(dyn, items, args.given, MAX_COUNT, tol=args.tol)
     out |= {"run": rp.name, "substeps": blob.get("dynamics_substeps", 1),
+            "kind": blob.get("dynamics_kind", "pairs"),
             "seconds": round(time.time() - t0, 1)}
-    print(f"{rp.name}: the learned dynamics ({out['substeps']} sub-steps a frame) from the TRUE state "
+    print(f"{rp.name}: the learned dynamics ({out['kind']}, {out['substeps']} sub-steps a frame) from the TRUE state "
           f"at frame {args.given}, {len(items)} seen collide test clips, every shape within "
           f"{args.tol:g} px of the simulator in every predicted frame (nominal centres, shapes "
           f"matched by identity), {out['seconds']}s\n")

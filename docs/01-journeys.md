@@ -956,6 +956,10 @@ Pictures tab → *Where does the dynamics lose?*) starts every clip from the tru
 it at the first collision: a collision turns a quarter-pixel error into a missed clip (the exact
 simulator nudged 0.25 px keeps 82%), and both the learned approach (0.36 px off at contact) and
 the outgoing velocity (0.32 px/frame) are at that scale (doc 26 § Where the dynamics loses).
+`python -m aksharallm.pictures.train_rollout configs/rollout-collide-contact.yaml` trains the
+same dynamics with its pairs allowed to act only through a learned contact gate, along the line
+of centres, equal and opposite (doc 26 § A dynamics that waits for contact); score it with
+`dynamics-check rollout-collide-contact` beside k10.
 
 **How you know G2 worked:** first run, 56 minutes on the card: 99% of seen captions and 100% of
 the never-seen purple triangles drawn right, against 89% / 70% for the best G1, no copies.

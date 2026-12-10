@@ -262,6 +262,7 @@ class Pictures:
             try:
                 d = json.loads(p.read_text())
                 out.append({"name": p.name, "run": d.get("run"), "substeps": d.get("substeps"),
+                            "kind": d.get("kind", "pairs"),
                             "tol": d.get("tol"), "rows": d["rows"]})
             except (OSError, ValueError, KeyError, TypeError):
                 continue

@@ -443,7 +443,7 @@ function loadDynamics(res) {
   const arms = ['learned', 'learned, then exact', 'exact, then learned'];
   const nudges = Object.keys(d.rows.colliding || {}).filter((k) => k.startsWith('exact, nudged'));
   const cols = arms.concat(nudges);
-  $('#pc-dynamics-table').innerHTML = `<caption>${escHtml(d.run)} (${d.substeps} sub-steps a frame): `
+  $('#pc-dynamics-table').innerHTML = `<caption>${escHtml(d.run)} (${d.kind === 'contact' ? 'waits for contact' : 'free pair messages'}, ${d.substeps} sub-steps a frame): `
     + `from the true state, within ${d.tol} px in every predicted frame</caption>`
     + '<tr><th></th><th>n</th>' + cols.map((k) => `<th>${escHtml(k)}</th>`).join('') + '</tr>'
     + Object.entries(d.rows).map(([kind, r]) => `<tr><td>${escHtml(kind)}</td><td>${fmt.int(r.n)}</td>`
