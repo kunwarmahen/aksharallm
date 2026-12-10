@@ -51,11 +51,18 @@ portal_pid() {   # a live portal, or nothing
     # Matched on the module name and confined to this checkout, so it can only ever find a
     # portal, and only ours. The same belt-and-braces rule as identifying a trainer: the pid
     # file first, a narrow process match second.
-    p=$(pgrep -f 'python.* -m aksharallm\.portal' 2>/dev/null | head -1) || true
-    if [ -n "${p:-}" ] && [ "$(readlink -f "/proc/$p/cwd" 2>/dev/null)" = "$PWD" ]; then
-        echo "$p"
-        return 0
-    fi
+    #
+    # Only a Python process counts: a shell whose command line merely MENTIONS the module (a
+    # `bash -c '... python -m aksharallm.portal --help'`) matches the pattern too, and was once
+    # reported as the portal -- which `--stop` would then have sent SIGTERM. Every match is
+    # checked, so a shell listed first cannot hide the real portal behind it.
+    for p in $(pgrep -f 'python.* -m aksharallm\.portal' 2>/dev/null); do
+        case "$(ps -p "$p" -o comm= 2>/dev/null)" in python*) ;; *) continue ;; esac
+        if [ "$(readlink -f "/proc/$p/cwd" 2>/dev/null)" = "$PWD" ]; then
+            echo "$p"
+            return 0
+        fi
+    done
     return 1
 }
 

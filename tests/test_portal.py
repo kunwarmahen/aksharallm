@@ -1348,3 +1348,28 @@ def test_both_views_consult_the_master_switch_before_promising_a_time(source: Pa
     assert "schedule paused" in text, (
         f"{source.name} no longer distinguishes a held rule from a disabled one; a paused "
         f"schedule will show a countdown for a rule that cannot fire")
+
+
+def test_portal_sh_never_takes_a_shell_that_mentions_the_portal_for_the_portal(tmp_path):
+    """`portal.sh`'s fallback (no pid file) used to match any command line containing
+    `python ... -m aksharallm.portal` in this checkout -- including a shell whose command
+    merely mentions it, such as one running `python -m aksharallm.portal --help` in a
+    pipeline. `--status` then reported that shell as the portal, and `--stop` would have sent
+    it SIGTERM. Only a Python process is a portal."""
+    import shutil
+    (tmp_path / "scripts").mkdir()
+    shutil.copy(Path(__file__).resolve().parent.parent / "scripts" / "portal.sh", tmp_path / "scripts" / "portal.sh")
+    (tmp_path / "logs").mkdir()
+    decoy = subprocess.Popen(["bash", "-c", "sleep 60; : .venv/bin/python -m aksharallm.portal --help"],
+                             cwd=tmp_path)
+    try:
+        time.sleep(0.3)
+        st = subprocess.run(["bash", "scripts/portal.sh", "--status"], cwd=tmp_path,
+                            capture_output=True, text=True, timeout=20)
+        assert "not running" in st.stdout, st.stdout
+        subprocess.run(["bash", "scripts/portal.sh", "--stop"], cwd=tmp_path,
+                       capture_output=True, text=True, timeout=20)
+        assert decoy.poll() is None, "portal.sh --stop killed a shell that only mentioned the portal"
+    finally:
+        decoy.kill()
+        decoy.wait(timeout=5)

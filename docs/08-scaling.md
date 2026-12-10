@@ -650,7 +650,9 @@ handles `--status/--stop/--restart/--bg` itself, and passing `--help` straight t
 server used to print a list that mentioned none of them.
 
 It works off `logs/portal.pid`, falling back to finding a portal by process (confined to
-this checkout) when that file is missing or has been taken over. **A portal on a second port
+this checkout, and only a **Python** process: a shell whose command line merely mentions
+`python -m aksharallm.portal` used to be reported as the portal, and `--stop` would have sent
+it SIGTERM) when that file is missing or has been taken over. **A portal on a second port
 will not touch the first one's pid file** — it says whose it is at startup and leaves it
 alone. It used to claim the file and then, being well behaved, delete it on exit, after
 which `--status`, `--stop` and `--restart` all reported "portal is not running" about a
