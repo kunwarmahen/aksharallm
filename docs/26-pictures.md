@@ -2272,6 +2272,16 @@ trained with its state tokens noised by 0.3 px instead of 1.5, so it learns to t
 reported from the true numbers (the cond model: 66.4%) and from k10's, paired against cond
 (`logs/queue/sharp-1209.sh`).
 
+**Measured (night of 2026-12-09, 3 h 03 min):** given the **true** numbers it now draws
+**100%** of colliding clips within 2 px (cond: 66.4%), 99.8% of seen clips, 99.2% of held-out
+triangles colliding, and follows the collision in every frame; the median error is 0.5 px in
+every frame, the latent's own floor. **So the noise in training was the whole reason the
+drawing dropped its numbers: it had learned to treat them as a hint.** The drawing is no longer
+the limit; the numbers are. The report from k10's numbers failed that night (the reader only
+reads the hidden states of the model it was trained beside, and the report refused any other
+drawer); `bounce-report --state-from rollout` now makes the numbers over the reader's own model
+and hands them to whichever model draws, and the report runs again in the next night window.
+
 ## Traps to keep
 
 1. **A score that borrows a name it does not earn.** There is no FID here: FID needs a
