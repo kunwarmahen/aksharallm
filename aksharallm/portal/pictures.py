@@ -253,6 +253,20 @@ class Pictures:
                 continue
         return out
 
+    def dynamics_checks(self) -> list[dict]:
+        """`dynamics-check` results (`logs/pictures/dynamics-<run>.json`): where the learned
+        dynamics loses, from the true state, split at each clip's first event."""
+        out = []
+        for p in sorted((self.root / RESULTS).glob("dynamics-*.json"),
+                        key=lambda p: p.stat().st_mtime, reverse=True):
+            try:
+                d = json.loads(p.read_text())
+                out.append({"name": p.name, "run": d.get("run"), "substeps": d.get("substeps"),
+                            "tol": d.get("tol"), "rows": d["rows"]})
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+        return out
+
     def bounce_corpus(self) -> dict:
         m = self.root / "data/vision/bounce48k/manifest.json"
         lat = self.root / "data/pictures/latents-ae-shapes-bounce48k/latents.npy"
@@ -309,6 +323,7 @@ class Pictures:
                        "bounce_reports": self.bounce_reports(),
                        "rollouts": self.rollouts(),
                        "rollout_checks": self.rollout_checks(),
+                       "dynamics_checks": self.dynamics_checks(),
                        "bounces": self.bounce_corpus(),
                        "photo_coders": self.photo_coders(),
                        "coco": {"train": (self.root / "data/vision/coco64/manifest.json").is_file(),
@@ -641,6 +656,13 @@ class Pictures:
             return self.jobs.start(["rollout-check", run, "--device", "cpu"],
                                    f"score each half of {run}: reader and dynamics, apart "
                                    "(1,140 collide clips, numbers only)")
+        if kind == "dynamics-check":
+            run = str(spec.get("rollout") or "")
+            if run not in {r["run"] for r in self.rollouts()}:
+                raise JobError(f"no rollout run {run!r}")
+            return self.jobs.start(["dynamics-check", run, "--device", "cpu"],
+                                   f"where {run}'s dynamics loses: before a collision, at it, or "
+                                   "after (900 clips from the true state, ~2 min on the CPU)")
         if kind in ("bounces", "bounce-read") and spec.get("world") not in (None, "", "bounce", "collide", "collide-angle"):
             raise JobError("world: bounce, collide or collide-angle")
         world = spec.get("world") or "bounce"

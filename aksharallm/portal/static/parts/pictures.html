@@ -331,7 +331,18 @@
       <div class="row">
         <label class="field">Rollout <select id="pc-rollout"></select></label>
         <button id="pc-rollout-check" class="ghost" type="button">Score each half</button>
+        <button id="pc-dynamics-check" class="ghost" type="button">Where does the dynamics lose?</button>
       </div>
+      <p class="panel-note">
+        <strong>Where does the dynamics lose?</strong> Every clip starts from the true numbers, so
+        the reader is out of it, and its first collision splits the rollout in two: the dynamics
+        up to the frame before, then the exact simulator (what the approach costs), and the other
+        way round (what the collision and after cost). The last line asks how precise any numbers
+        must be at contact: the exact simulator, started from the true numbers nudged by a
+        fraction of a pixel.
+      </p>
+      <div class="scroll-x"><table id="pc-dynamics-table" class="grid"></table></div>
+      <p id="pc-dynamics-note" class="panel-note"></p>
       <div class="row">
         <label class="field">Model <select id="pc-bounce-gen"></select></label>
         <label class="field">Guidance <input id="pc-bounce-g" type="number" min="0" max="10" step="0.5" value="1"></label>

@@ -83,6 +83,9 @@ sub-steps a frame (`rollout-collide-k10`) the numbers reach 39.1% and the drawin
 The half that was lost was the drawing's training, not its ability: retrained with less
 noise on its numbers (`flow-collide-shapes-cond-sharp`), it draws 100% of colliding clips
 within 2 px from true numbers, and from k10's numbers 36.0% of colliding clips against the
-numbers' 39.1%, so better numbers are now the whole game. The reader stays
+numbers' 39.1%, so better numbers are now the whole game. `dynamics-check` shows why they
+are hard: a collision turns a quarter-pixel error into a missed clip (the exact simulator,
+nudged 0.25 px before contact, keeps 82%), and both the reader (0.31 px) and the learned
+approach (0.36 px) are at that scale. The reader stays
 tied to the model it was trained beside; `bounce-report --state-from rollout` makes the
 numbers there and hands them to whichever model draws.

@@ -170,3 +170,97 @@ def test_numbers_are_made_beside_the_readers_model_and_drawn_by_another(monkeypa
     Bo.report(drawer, "drawer-coder", n_seen=4, n_each=0, world="collide", state_from="rollout",
               rollout=("reader", "dyn"))
     assert calls["model"] is drawer and calls["coder"] == "drawer-coder"
+
+
+# ---- where the learned dynamics loses (dynamics-check) ---------------------------------------
+
+from aksharallm.pictures import bounce as B
+
+# two shapes heading straight at each other along a row: they meet in frame 5, after the
+# three given frames, and touch no wall before or after
+HEAD_ON = (np.array([[32.0, 10.0], [32.0, 54.0]]), np.array([[0.0, 3.0], [0.0, -3.0]]))
+
+
+def test_the_simulator_restarted_from_its_own_velocity_continues_the_clip():
+    path, vel, events = B.collide_states(*HEAD_ON)
+    p2, e2 = B.trajectory(*HEAD_ON, collide=True)
+    assert np.array_equal(path, p2) and events == e2            # the refactor changed nothing
+    te = min(t for t, _, w in events if w.startswith("shape"))
+    assert te == 5
+    again, _, _ = B.collide_states(path[te], vel[te], frames=B.FRAMES - te)
+    assert np.allclose(again, path[te:])
+    # the frame's displacement is NOT the velocity after a bounce inside it
+    assert not np.allclose(path[te] - path[te - 1], vel[te])
+
+
+class _Oracle(R.Dynamics):
+    """The exact simulator, one frame per call: every arm must then be perfect."""
+
+    def forward(self, s, present):
+        px = state_pixels(s.detach().cpu()).numpy().astype(float)
+        out = px.copy()
+        for b in range(len(px)):
+            m = present[b].cpu().numpy()
+            p, v, _ = B.collide_states(px[b, m, :2], px[b, m, 2:], frames=2)
+            out[b, m, :2], out[b, m, 2:] = p[1], v[1]
+        return state_units(torch.from_numpy(out).float())
+
+
+def test_with_the_exact_physics_as_the_dynamics_nothing_is_lost_and_the_turn_is_whole():
+    r = R.breakdown_clip(_Oracle(8), *HEAD_ON, given=3, slots=3)
+    assert r["kind"] == "colliding" and r["event_frame"] == 5
+    for a in R.ARMS:
+        assert r["arms"][a]["ok"] and r["arms"][a]["worst"] < 1e-4
+    for sh in r["event"]:
+        assert abs(sh["along"]) < 1e-4 and abs(sh["across"]) < 1e-4 and abs(sh["speed"]) < 1e-4
+        assert abs(sh["turned"][0] - 1.0) < 1e-4
+    assert R._turn_class(r["event"][0]["turned"]) == "in the event's frame"
+
+
+def test_a_dynamics_that_ignores_collisions_is_blamed_for_the_collision_not_the_approach():
+    torch.manual_seed(0)
+    straight = R.Dynamics(16).eval()                            # zero last layer: straight lines
+    r = R.breakdown_clip(straight, *HEAD_ON, given=3, slots=3)
+    arms = r["arms"]
+    assert not arms["learned"]["ok"]
+    assert arms["learned, then exact"]["ok"]                    # the approach was perfect...
+    assert not arms["exact, then learned"]["ok"]                # ...the collision was not
+    assert r["approach_px"] < 1e-4
+    for sh in r["event"]:
+        assert abs(sh["turned"][0]) < 1e-4 and abs(sh["along"]) > 5.0 and abs(sh["across"]) < 1e-4
+    assert R._turn_class(r["event"][0]["turned"]) == "not within two frames"
+
+
+def test_the_first_event_pairs_collisions_and_keeps_walls_single():
+    ev = [(3, 0, "left"), (4, 1, "shape"), (4, 2, "shape"), (4, 0, "top"), (6, 0, "shape"), (6, 1, "shape")]
+    assert R.first_event(ev, 3, "shape") == (4, [(1, 2)])
+    assert R.first_event(ev, 5, "shape") == (6, [(0, 1)])
+    assert R.first_event(ev, 3, "wall") == (3, [(0, "left")])
+    assert R.first_event(ev, 7, "wall") == (None, [])
+    # two collisions in one frame stay two pairs (the simulator appends each as two entries)
+    two = [(5, 0, "shape"), (5, 1, "shape"), (5, 1, "shape"), (5, 2, "shape")]
+    assert R.first_event(two, 3, "shape") == (5, [(0, 1), (1, 2)])
+
+
+def test_the_portal_lists_dynamics_checks_and_starts_one_only_for_a_real_rollout(tmp_path, monkeypatch):
+    import json
+
+    from aksharallm.portal.jobs import JobError
+    from aksharallm.portal.pictures import Pictures
+    out = tmp_path / "logs/pictures"
+    out.mkdir(parents=True)
+    (out / "dynamics-r.json").write_text(json.dumps({"run": "r", "substeps": 10, "tol": 2.0,
+                                                     "rows": {"colliding": {"n": 3, "learned": 0.5}}}))
+    (out / "dynamics-broken.json").write_text("{")                      # skipped, not fatal
+    run = tmp_path / "checkpoints/r"
+    run.mkdir(parents=True)
+    (run / "rollout.pt").write_bytes(b"")
+    p = Pictures(tmp_path)
+    got = p.dynamics_checks()
+    assert [d["run"] for d in got] == ["r"] and got[0]["rows"]["colliding"]["learned"] == 0.5
+    seen = []
+    monkeypatch.setattr(p.jobs, "start", lambda argv, label: seen.append(argv) or {})
+    p.start({"kind": "dynamics-check", "rollout": "r"})
+    assert seen[-1] == ["dynamics-check", "r", "--device", "cpu"]
+    with pytest.raises(JobError, match="no rollout run"):
+        p.start({"kind": "dynamics-check", "rollout": "nope"})

@@ -972,6 +972,59 @@ def cmd_rollout_check(args) -> int:
     return 0
 
 
+def cmd_dynamics_check(args) -> int:
+    """G5c: where the learned dynamics loses. Started from the simulator's own state (no reader),
+    each clip's first event splits the rollout: learned all the way, learned up to the frame
+    before the event then exact, exact up to it then learned. Numbers only; CPU in seconds."""
+    import numpy as np
+    from .bounce import MAX_COUNT, test_set
+    from .rollout import ARMS, NUDGES, dynamics_breakdown, load_parts, nudged
+    root = _root()
+    rp = root / "checkpoints" / args.run if not Path(args.run).exists() else Path(args.run)
+    _, dyn, blob = load_parts(rp, _device(args.device))
+    items = [it for it in test_set(args.n_seen, args.n_each, world="collide") if it["group"] == "seen"]
+    t0 = time.time()
+    out = dynamics_breakdown(dyn, items, args.given, MAX_COUNT, tol=args.tol)
+    out |= {"run": rp.name, "substeps": blob.get("dynamics_substeps", 1),
+            "seconds": round(time.time() - t0, 1)}
+    print(f"{rp.name}: the learned dynamics ({out['substeps']} sub-steps a frame) from the TRUE state "
+          f"at frame {args.given}, {len(items)} seen collide test clips, every shape within "
+          f"{args.tol:g} px of the simulator in every predicted frame (nominal centres, shapes "
+          f"matched by identity), {out['seconds']}s\n")
+    print(f"  {'':<12}{'n':>5}  " + "  ".join(f"{a:>20}" for a in ARMS))
+    for kind, row in out["rows"].items():
+        print(f"  {kind:<12}{row['n']:>5}  " + "  ".join(
+            f"{row[a] * 100:>19.1f}%" if a in row else f"{'–':>20}" for a in ARMS))
+    for kind, row in out["rows"].items():
+        e = row.get("event")
+        if not e:
+            continue
+        what = "collision" if kind == "colliding" else "wall bounce"
+        print(f"\n  the first {what}, as the dynamics met it from the exact state one frame before "
+              f"({e['shapes']} shapes; the true change of velocity, median {e['true_change_px']:.2f} px/frame):")
+        print(f"    velocity error after the event's frame, median |px/frame|: along the normal "
+              f"{e['along_px']:.2f}, across it {e['across_px']:.2f}; speed {e['speed_px']:.2f} "
+              f"(signed {e['speed_signed_px']:+.2f}), direction {e['angle_deg']:.1f} deg")
+        print(f"    share of the true turn made in the event's frame, median {e['turned_median']:.2f}; "
+              + ", ".join(f"turns {k} {v * 100:.0f}%" for k, v in e["turns"].items()))
+        print("    median px from the simulator, frames from the event on: "
+              + "  ".join(f"{x:.2f}" for x in row["after_px"]))
+        if "approach_px" in row:
+            print(f"    the learned approach, px off at the frame before the event: median "
+                  f"{row['approach_px']['median']:.2f}, 90th percentile {row['approach_px']['p90']:.2f}")
+        print("    the exact simulator from the true state nudged at that frame, within "
+              f"{args.tol:g} px: " + ", ".join(f"{sg:g} px {row[nudged(sg)] * 100:.1f}%"
+                                               for sg in NUDGES if nudged(sg) in row))
+    print("\n  (normal = the line between the two centres for a collision, the wall's axis for a wall;"
+          "\n   learned = rollout-check's truth+learned, judged here on nominal centres, so it differs a"
+          "\n   little from that table, which reads blob centres from the rendered clip)")
+    f = root / RESULTS / f"dynamics-{rp.name}.json"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(out, indent=1))
+    print(f"\nwrote {f}")
+    return 0
+
+
 def cmd_bounce_compare(args) -> int:
     from .bounce import compare
     a, b = (json.loads(Path(f).read_text()) for f in (args.a, args.b))
@@ -1270,6 +1323,15 @@ def main(argv=None) -> int:
     s.add_argument("--n-seen", type=int, default=900)
     s.add_argument("--n-each", type=int, default=120)
     s.set_defaults(fn=cmd_rollout_check)
+    s = sub.add_parser("dynamics-check", help="G5c: where the learned dynamics loses -- before an "
+                       "event, at it, or after (from the true state; numbers only, CPU)")
+    s.add_argument("run", help="rollout run (checkpoints/RUN/rollout.pt)")
+    s.add_argument("--device", default="cpu")
+    s.add_argument("--given", type=int, default=3, help="frames given (the drawing model's context_frames)")
+    s.add_argument("--tol", type=float, default=2.0)
+    s.add_argument("--n-seen", type=int, default=900)
+    s.add_argument("--n-each", type=int, default=120)
+    s.set_defaults(fn=cmd_dynamics_check)
     s = sub.add_parser("bounce-compare", help="G5b: two bounce reports, paired clip by clip")
     s.add_argument("a")
     s.add_argument("b")

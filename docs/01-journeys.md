@@ -950,7 +950,12 @@ noise on the numbers it is given instead of 1.5, and handed the true numbers it 
 of colliding clips within 2 px (was 66.4%); `bounce-report flow-collide-shapes-cond-sharp
 --state-from rollout --rollout rollout-collide-k10` draws it from the learned numbers:
 colliding clips **36.0%** within 2 px (cond 22.5%; the numbers themselves 39.1%), so the drawing
-keeps 92% of what it is handed and the numbers are the whole remaining gap.
+keeps 92% of what it is handed and the numbers are the whole remaining gap. To see where the
+numbers lose, `python -m aksharallm.pictures dynamics-check rollout-collide-k10` (CPU, ~2 min;
+Pictures tab → *Where does the dynamics lose?*) starts every clip from the true state and splits
+it at the first collision: a collision turns a quarter-pixel error into a missed clip (the exact
+simulator nudged 0.25 px keeps 82%), and both the learned approach (0.36 px off at contact) and
+the outgoing velocity (0.32 px/frame) are at that scale (doc 26 § Where the dynamics loses).
 
 **How you know G2 worked:** first run, 56 minutes on the card: 99% of seen captions and 100% of
 the never-seen purple triangles drawn right, against 89% / 70% for the best G1, no copies.

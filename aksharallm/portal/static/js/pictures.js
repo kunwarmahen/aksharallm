@@ -409,6 +409,8 @@ function loadRollouts(res) {
   $('#pc-rollout').innerHTML = opts;
   if (keep && runs.some((r) => r.run === keep)) $('#pc-rollout').value = keep;
   $('#pc-rollout-check').disabled = !runs.length;
+  $('#pc-dynamics-check').disabled = !runs.length;
+  loadDynamics(res);
   const keepS = $('#pc-bounce-from-state').value;
   $('#pc-bounce-from-state').innerHTML = '<option value="">its own head</option>'
     + runs.map((r) => `<option value="${escHtml(r.run)}">rollout ${escHtml(r.run)}</option>`).join('');
@@ -426,6 +428,34 @@ function loadRollouts(res) {
     + '<tr><th></th><th>n</th><th>given px</th>' + cols.map((k) => `<th>${escHtml(k)}</th>`).join('') + '</tr>'
     + Object.entries(chk.rows).map(([g, r]) => `<tr><td>${escHtml(g)}</td><td>${fmt.int(r.n)}</td>`
       + `<td>${r.given_px_median.toFixed(2)}</td>` + cols.map((k) => `<td>${pct(r[k])}</td>`).join('') + '</tr>').join('');
+}
+
+// G5c: where the learned dynamics loses (dynamics-check), the latest result
+function loadDynamics(res) {
+  const d = (res.dynamics_checks || [])[0];
+  if (!d) {
+    $('#pc-dynamics-table').innerHTML = '<tr><td>Not measured yet: pick a rollout and press '
+      + '<em>Where does the dynamics lose?</em> (<code>python -m aksharallm.pictures dynamics-check '
+      + 'RUN</code>).</td></tr>';
+    $('#pc-dynamics-note').textContent = '';
+    return;
+  }
+  const arms = ['learned', 'learned, then exact', 'exact, then learned'];
+  const nudges = Object.keys(d.rows.colliding || {}).filter((k) => k.startsWith('exact, nudged'));
+  const cols = arms.concat(nudges);
+  $('#pc-dynamics-table').innerHTML = `<caption>${escHtml(d.run)} (${d.substeps} sub-steps a frame): `
+    + `from the true state, within ${d.tol} px in every predicted frame</caption>`
+    + '<tr><th></th><th>n</th>' + cols.map((k) => `<th>${escHtml(k)}</th>`).join('') + '</tr>'
+    + Object.entries(d.rows).map(([kind, r]) => `<tr><td>${escHtml(kind)}</td><td>${fmt.int(r.n)}</td>`
+      + cols.map((k) => `<td>${r[k] === undefined ? '–' : pct(r[k])}</td>`).join('') + '</tr>').join('');
+  const c = (d.rows.colliding || {}).event;
+  const ap = (d.rows.colliding || {}).approach_px;
+  $('#pc-dynamics-note').textContent = !c ? '' : `At the first collision (exact up to the frame before): `
+    + `${pct(c.turns["in the event's frame"])} of shapes turn in the right frame, making `
+    + `${Math.round(c.turned_median * 100)}% of the turn; the velocity after it is off by `
+    + `${c.along_px.toFixed(2)} px/frame along the line of centres and ${c.across_px.toFixed(2)} across it.`
+    + (ap ? ` The learned approach arrives ${ap.median.toFixed(2)} px off (median).` : '')
+    + ' Nudged columns: the exact simulator from the true state moved that far at the frame before.';
 }
 
 function loadVideo(res) {
@@ -616,6 +646,7 @@ registerTab('pictures', {
       rollout: $('#pc-bounce-from-state').value || null,
     });
     $('#pc-rollout-check').onclick = () => pc.job.start({ kind: 'rollout-check', rollout: $('#pc-rollout').value });
+    $('#pc-dynamics-check').onclick = () => pc.job.start({ kind: 'dynamics-check', rollout: $('#pc-rollout').value });
     $('#pc-bounces').onclick = () => pc.job.start({ kind: 'bounces', world: $('#pc-bounce-world').value || 'bounce' });
     $('#pc-bounce-read').onclick = () => pc.job.start({ kind: 'bounce-read', world: $('#pc-bounce-world').value || 'bounce', through: 'checkpoints/ae-shapes/ckpt_best.pt' });
     await load().catch((e) => flash(`pictures: ${e.message}`, 'error'));

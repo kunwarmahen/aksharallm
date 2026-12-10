@@ -338,6 +338,182 @@ def carry_forward(model, coder, reader: ShapeReader, dyn: Dynamics, items: list[
     return out
 
 
+# ---- where the learned dynamics loses (docs/26 § Where the dynamics loses) -----------------
+#
+# Every clip is started from the simulator's own state at the last given frame, so the reader
+# is out of it, and the clip's first event in the predicted frames (a collision, or for a clip
+# with none a wall bounce) splits the rollout in two. Three rollouts per clip:
+#   learned            -- the dynamics all the way (rollout-check's truth+learned, judged on
+#                         nominal centres)
+#   learned, then exact -- the dynamics up to the frame before the event, then the exact
+#                         simulator from the dynamics' own centre and velocity: what the
+#                         approach costs
+#   exact, then learned -- the simulator up to the frame before the event, then the dynamics:
+#                         what the event and everything after it cost
+# and, from the last, how the dynamics handled the event itself.
+
+ARMS = ("learned", "learned, then exact", "exact, then learned")
+#: px of noise on the true centres at the frame before the event, then the exact simulator:
+#: how precise any state must be there for the clip to stay within the tolerance
+NUDGES = (0.1, 0.25, 0.5)
+
+
+def nudged(sigma: float) -> str:
+    return f"exact, nudged {sigma:g} px"
+
+
+@torch.no_grad()
+def learned_states(dyn: Dynamics, p: np.ndarray, v: np.ndarray, n: int, slots: int):
+    """`n` frames of the dynamics from centres `p` and velocities `v` (`(k, 2)` px): centres
+    `(n, k, 2)` and the network's own velocity after each frame `(n, k, 2)`, px."""
+    k = len(p)
+    s = np.zeros((1, slots, 4), dtype=np.float32)
+    s[0, :k, :2], s[0, :k, 2:] = p, v
+    present = torch.zeros(1, slots, dtype=torch.bool)
+    present[0, :k] = True
+    dev = next(dyn.parameters()).device
+    s, present = state_units(torch.from_numpy(s)).to(dev), present.to(dev)
+    out = []
+    for _ in range(n):
+        s = dyn(s, present)
+        out.append(state_pixels(s.cpu())[0, :k].numpy())
+    out = np.stack(out).astype(float)
+    return out[..., :2], out[..., 2:]
+
+
+def first_event(events, start: int, kind: str) -> tuple[int | None, list[tuple]]:
+    """The first frame >= `start` holding an event of `kind` ("shape": a collision, "wall"),
+    and the events of that frame: collisions as `(i, j)` pairs, walls as `(i, wall)`."""
+    want = (lambda w: w.startswith("shape")) if kind == "shape" else (lambda w: w in
+                                                                      ("top", "bottom", "left", "right"))
+    ts = [t for t, _, w in events if t >= start and want(w)]
+    if not ts:
+        return None, []
+    te = min(ts)
+    at = [(i, w) for t, i, w in events if t == te and want(w)]
+    if kind == "wall":
+        return te, at
+    return te, [(at[k][0], at[k + 1][0]) for k in range(0, len(at) - 1, 2)]   # appended in pairs
+
+
+def _normal(kind: str, ev: tuple, path: np.ndarray, te: int) -> list[tuple[int, np.ndarray]]:
+    """Per shape in the event: the unit normal the bounce acts along -- the line between the
+    two centres in the event's frame, or the wall's axis."""
+    if kind == "wall":
+        i, w = ev
+        return [(i, np.array([1.0, 0.0]) if w in ("top", "bottom") else np.array([0.0, 1.0]))]
+    i, j = ev
+    d = path[te, i] - path[te, j]
+    u = d / max(float(np.hypot(*d)), 1e-9)
+    return [(i, u), (j, -u)]
+
+
+def breakdown_clip(dyn: Dynamics, p0: np.ndarray, v0: np.ndarray, given: int, slots: int,
+                   tol: float = 2.0, seed: int = 0) -> dict:
+    """One clip: its kind ("colliding", "wall only", "quiet"), each arm's verdict (every shape
+    within `tol` px of the simulator in every predicted frame, shapes matched by identity) and
+    worst error, and for an event clip the per-shape detail of the event as the "exact, then
+    learned" arm met it."""
+    from .bounce import collide_states
+    path, vel, events = collide_states(p0, v0)
+    F, c = len(path), given
+    te, evs = first_event(events, c, "shape")
+    kind = "colliding"
+    if te is None:
+        te, evs = first_event(events, c, "wall")
+        kind = "wall only" if te is not None else "quiet"
+    lp, lv = learned_states(dyn, path[c - 1], vel[c - 1], F - c, slots)
+    arms = {"learned": lp}
+    if te is not None:
+        r = te - 1                                               # restart: the frame before
+        pre = lp[: r - c + 1]                                    # learned frames c..r
+        if r >= c:
+            ep, _, _ = collide_states(lp[r - c], lv[r - c], frames=F - r)
+            arms["learned, then exact"] = np.concatenate([pre, ep[1:]])
+        else:                                                    # the event is in frame c itself
+            arms["learned, then exact"] = path[c:]
+        cp, cv = learned_states(dyn, path[r], vel[r], F - 1 - r, slots)
+        arms["exact, then learned"] = np.concatenate([path[c:r + 1], cp])
+        rng = np.random.default_rng(seed)
+        for sg in NUDGES:
+            np_, _, _ = collide_states(path[r] + rng.normal(0.0, sg, path[r].shape), vel[r],
+                                       frames=F - r)
+            arms[nudged(sg)] = np.concatenate([path[c:r + 1], np_[1:]])
+    out = {"kind": kind, "event_frame": te, "arms": {}}
+    for a, P in arms.items():
+        err = np.sqrt(((P - path[c:]) ** 2).sum(-1)).max(-1)     # (frames,) worst shape
+        out["arms"][a] = {"ok": bool(err.max() <= tol), "worst": float(err.max()),
+                          "per_frame": err.tolist()}
+    if te is None:
+        return out
+    after = np.sqrt(((cp - path[r + 1:]) ** 2).sum(-1)).max(-1)
+    out["after_px"] = after.tolist()
+    if r >= c:                                                   # how far off the approach was
+        out["approach_px"] = out["arms"]["learned"]["per_frame"][r - c]                             # frames te, te+1, ... from the event
+    shapes = []
+    for ev in evs:
+        for i, u in _normal("wall" if kind == "wall only" else "shape", ev, path, te):
+            vt, vl = vel[te, i], cv[0, i]
+            e = vl - vt
+            dv_true = vel[te, i] - vel[te - 1, i]
+            turned = [float((cv[k, i] - vel[te - 1, i]) @ dv_true / max(dv_true @ dv_true, 1e-9))
+                      for k in range(min(2, len(cv)))]
+            ang = float(np.degrees(np.arctan2(vt[0] * vl[1] - vt[1] * vl[0], vt @ vl)))
+            shapes.append({"along": float(e @ u), "across": float(e @ np.array([-u[1], u[0]])),
+                           "speed": float(np.hypot(*vl) - np.hypot(*vt)), "angle": abs(ang),
+                           "turned": turned, "true_change": float(np.hypot(*dv_true))})
+    out["event"] = shapes
+    return out
+
+
+def _turn_class(turned: list[float]) -> str:
+    if turned and turned[0] >= 0.5:
+        return "in the event's frame"
+    if len(turned) > 1 and turned[1] >= 0.5:
+        return "a frame late"
+    return "not within two frames"
+
+
+def dynamics_breakdown(dyn: Dynamics, items: list[dict], given: int, slots: int,
+                       tol: float = 2.0) -> dict:
+    """`breakdown_clip` over every item, summarised by kind of clip."""
+    from .bounce import start_state
+    clips = [breakdown_clip(dyn, *start_state(it["fact"]["count"], it["seed"]), given, slots, tol,
+                            seed=it["seed"]) for it in items]
+    rows = {}
+    for kind in ("colliding", "wall only", "quiet"):
+        cs = [c for c in clips if c["kind"] == kind]
+        if not cs:
+            continue
+        row = {"n": len(cs)}
+        for a in ARMS + tuple(nudged(sg) for sg in NUDGES):
+            got = [c["arms"][a]["ok"] for c in cs if a in c["arms"]]
+            if got:
+                row[a] = float(np.mean(got))
+        ev = [s for c in cs for s in c.get("event", [])]
+        if ev:
+            med = lambda k: float(np.median([abs(s[k]) for s in ev]))
+            cls = [_turn_class(s["turned"]) for s in ev]
+            row["event"] = {
+                "shapes": len(ev), "true_change_px": float(np.median([s["true_change"] for s in ev])),
+                "along_px": med("along"), "across_px": med("across"), "speed_px": med("speed"),
+                "speed_signed_px": float(np.median([s["speed"] for s in ev])), "angle_deg": med("angle"),
+                "turned_median": float(np.median([s["turned"][0] for s in ev])),
+                "turns": {k: cls.count(k) / len(cls) for k in
+                          ("in the event's frame", "a frame late", "not within two frames")}}
+            L = max(len(c["after_px"]) for c in cs)
+            ap = [c["approach_px"] for c in cs if "approach_px" in c]
+            if ap:
+                row["approach_px"] = {"median": float(np.median(ap)), "p90": float(np.percentile(ap, 90))}
+            row["after_px"] = [float(np.median([c["after_px"][k] for c in cs if len(c["after_px"]) > k]))
+                               for k in range(L)]
+        rows[kind] = row
+    return {"tol": tol, "given": given, "rows": rows,
+            "clips": [{k: c[k] for k in ("kind", "event_frame")} |
+                      {"ok": {a: c["arms"][a]["ok"] for a in c["arms"]}} for c in clips]}
+
+
 __all__ = ["RolloutConfig", "ShapeReader", "Dynamics", "dynamics_loss", "fit_line", "roll_exact",
            "roll_learned", "state_from", "carry_forward", "given_hidden", "load_parts",
-           "save_parts", "STATE_CENTRE", "STATE_SCALE"]
+           "save_parts", "learned_states", "first_event", "breakdown_clip", "dynamics_breakdown",
+           "ARMS", "NUDGES", "nudged", "STATE_CENTRE", "STATE_SCALE"]

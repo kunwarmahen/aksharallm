@@ -157,9 +157,18 @@ def _collide_path(p0, v0, size, frames):
     shapes closer than CONTACT and still approaching exchange the components of their velocity
     along the line between their centres (equal masses: momentum and energy both kept). The
     approach test is what stops a pair that is already separating from colliding again."""
+    path, _, events = collide_states(p0, v0, size, frames)
+    return path, events
+
+
+def collide_states(p0, v0, size: int = IMAGE_SIZE, frames: int = FRAMES):
+    """`_collide_path` that also returns each frame's velocity as the simulator holds it
+    `(frames, count, 2)` -- after any bounce inside that frame, so not the frame's
+    displacement. Restarting the simulator from `(path[t], vel[t])` continues the same clip
+    exactly; restarting from the displacement does not when something bounced in frame t."""
     lo, hi = _lo_hi(size)
     p, v = p0.astype(float).copy(), v0.astype(float).copy()
-    out, events = [p.copy()], []
+    out, vels, events = [p.copy()], [v.copy()], []
     n = len(p)
     for t in range(1, frames):
         for _ in range(SUBSTEPS):
@@ -183,7 +192,8 @@ def _collide_path(p0, v0, size, frames):
                         w = "shape-v" if abs(u[1]) < np.sin(np.radians(VERTICAL_DEG)) else "shape"
                         events += [(t, i, w), (t, j, w)]
         out.append(p.copy())
-    return np.stack(out), events
+        vels.append(v.copy())
+    return np.stack(out), np.stack(vels), events
 
 
 def path_of(fact: dict, seed: int, size: int = IMAGE_SIZE):

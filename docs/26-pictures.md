@@ -2305,6 +2305,55 @@ Splitting that gap on colliding clips (`rollout-check`): from a true start the l
 reaches 55.9% where the exact simulator reaches 100, and the reader's start alone costs 36
 points (64.0% with exact physics). The two compound to 39.1%.
 
+### Where the dynamics loses (measured 2026-12-10, CPU)
+
+`python -m aksharallm.pictures dynamics-check rollout-collide-k10` (about two minutes on the CPU;
+the Pictures tab's *Where does the dynamics lose?*). Every clip starts from the simulator's own
+state at the last given frame, so the reader is out of it. Each clip's first collision (for a clip
+with none, its first wall bounce) splits the rollout in two:
+
+```mermaid
+flowchart LR
+    T["true state<br/>frame 3"] --> A["learned<br/>to the end"]
+    T --> B1["learned<br/>to the frame before"] --> B2["exact simulator<br/>after"]
+    T --> C1["exact simulator<br/>to the frame before"] --> C2["learned<br/>after"]
+    T --> N1["exact, nudged by<br/>0.1 / 0.25 / 0.5 px<br/>at the frame before"] --> N2["exact simulator<br/>after"]
+```
+
+Every shape within 2 px of the simulator in every predicted frame, on nominal centres with shapes
+matched by identity (so "learned" reads 57.2% here against `rollout-check`'s 55.9%, which reads
+blob centres off the rendered clip), 900 seen clips:
+
+| | n | learned | learned, then exact | exact, then learned | exact, nudged 0.1 px | 0.25 px | 0.5 px |
+|---|---|---|---|---|---|---|---|
+| colliding | 547 | 57.2% | 69.7% | 58.1% | 95.1% | 81.9% | 58.1% |
+| wall only | 348 | 96.6% | 95.7% | 96.3% | 99.7% | 98.9% | 99.4% |
+
+**A collision amplifies a small error; a wall does not.** Nudge the *exact* simulator's true
+state by a quarter of a pixel at the frame before contact and it keeps 81.9% of colliding clips;
+by half a pixel, 58.1%. The same nudges barely touch wall bounces. A wall's normal is fixed, but
+a collision's normal is the line between the two centres, so a position error turns the whole
+exchange. Holding colliding clips within 2 px for five frames needs the state right to about a
+tenth of a pixel at contact.
+
+That reading explains both halves of the gap:
+
+* **The learned approach costs 30 points.** It arrives 0.36 px off at the frame before contact
+  (median; 90th percentile 0.79), against 0.18 px on wall-only clips over the same frames. The
+  shapes start to feel each other before they touch: the pair messages bend straight flight. A
+  third of a pixel is exactly where the nudged simulator falls to ~70%, which is what "learned,
+  then exact" scores.
+* **The collision costs 42 points, and it is precision, not timing.** From the exact state one
+  frame before, 92% of shapes turn in the right frame (6% a frame late, 2% not within two),
+  making a median 97% of the turn. What is left is the velocity after it: 0.32 px/frame off along
+  the line of centres and 0.18 across it, speed 0.13 px/frame slow, 3.1° in direction, against a
+  true change of 7.7 px/frame. That 4% grows into 0.55 → 2.45 px over the five frames after the
+  event. After a wall bounce the same numbers are 0.29 along and 0.04 across, and the error only
+  grows 0.23 → 0.82 px.
+* **The reader is caught by the same thing.** Its 0.31 px start is a quarter-pixel nudge, which
+  is why reader + exact stops at 64%. Even perfect dynamics cannot get past roughly that from
+  this reader.
+
 ## Traps to keep
 
 1. **A score that borrows a name it does not earn.** There is no FID here: FID needs a
@@ -2356,7 +2405,7 @@ points (64.0% with exact physics). The two compound to 39.1%.
 | 22 | [`pictures/video.py`](../aksharallm/pictures/video.py) → `render_clip`, `motion_of`, `judge_clip`, `encode_video_latents` · [`flow.py`](../aksharallm/pictures/flow.py) → `FlowModel.forward` (5-D input, `frame_emb`) | G5: the clip corpus as descriptions and seeds, the judge on every frame plus the centre's motion, every frame to the latent, and the flow model over eight frames in one sequence |
 | 23 | [`pictures/bounce.py`](../aksharallm/pictures/bounce.py) → `trajectory`, `state_of`, `judge`, `baseline` · [`flow.py`](../aksharallm/pictures/flow.py) → `flow_loss`, `sample` (`context_frames`) | G5b: the physics and its one rule about the given frames, the judge against the simulator, the two baselines, and the given frames held clean, fixed and loss-free. G5c: `_collide_path` (sub-steps, the approach test, the impulse), `CONTACT`, `CLEAN`, `held_out`'s colliding triangles, the `walls only` guess, `follows`, and the collide-angle world (`VERTICAL_DEG`, `shape-v`, `collides_vertically`). Several draws: `pool` (the bias/spread identity), `several`, `draws_report` (`DRAW_SEED`) |
 | 24 | [`flow.py`](../aksharallm/pictures/flow.py) → `state_loss`, `FlowModel.state_head`, `flow_loss(state=)`, `sample(states=)`, `noisy_cond`, `FlowModel.cond_tokens`, `read_head`, `align_reads` · [`bounce.py`](../aksharallm/pictures/bounce.py) → `clip_state`, `corpus_states`, `head_verdict` · [`train_flow.py`](../aksharallm/pictures/train_flow.py) → `state_batch`, `evaluate` | the state head: one shape-to-slot assignment per clip and the first n slots, the head's loss on the same forward pass, val kept to the velocity, the head read halfway along the path, and judged like a drawing. The second try: `state_t0` (the rows put at t = 0 in `flow_loss`, the only ones the state loss reads), the read at the sampler's first step, and `evaluate`'s two passes |
-| 25 | [`rollout.py`](../aksharallm/pictures/rollout.py) → `ShapeReader`, `fit_line`, `Dynamics`, `dynamics_loss`, `carry_forward` · [`train_rollout.py`](../aksharallm/pictures/train_rollout.py) · [`__main__.py`](../aksharallm/pictures/__main__.py) → `cmd_rollout_check` | find, then carry forward: the per-patch reader (a logit and an offset, no two neighbours), the line fit across frames, the pair-message dynamics that starts straight and reports each frame's displacement, and the four-way decomposition |
+| 25 | [`rollout.py`](../aksharallm/pictures/rollout.py) → `ShapeReader`, `fit_line`, `Dynamics`, `dynamics_loss`, `carry_forward`, `breakdown_clip` · [`train_rollout.py`](../aksharallm/pictures/train_rollout.py) · [`__main__.py`](../aksharallm/pictures/__main__.py) → `cmd_rollout_check`, `cmd_dynamics_check` · [`bounce.py`](../aksharallm/pictures/bounce.py) → `collide_states` | find, then carry forward: the per-patch reader (a logit and an offset, no two neighbours), the line fit across frames, the pair-message dynamics that starts straight and reports each frame's displacement, and the four-way decomposition; then where the dynamics loses: three rollouts per clip split at its first event, and the simulator restarted from its own velocity (not the frame's displacement) |
 | 24 | [`portal/pictures.py`](../aksharallm/portal/pictures.py) · [`static/js/pictures.js`](../aksharallm/portal/static/js/pictures.js) | the Pictures tab: reports with the gallery inlined (paths re-checked to sit inside `logs/pictures/`), compare, inline Draw, jobs through `portal/jobs.py` |
 
 Tests: `tests/test_pictures.py`. They cover the reader on every count × colour × shape, the
@@ -2487,7 +2536,7 @@ Averaging the head's readings adds three (52): readings are matched slot by slot
 are averaged, and never with an empty slot; reading 0 uses the drawing's own noise and the rest
 the same given frames with fresh noise, and a state_cond model draws from the average; a head
 that only watches is averaged without changing the drawing. Five mutants red.
-Find, then carry forward adds `tests/test_rollout.py` (9): the reader's targets mark each shape's patch and an absent slot neither marks nor unmarks one; it takes the strongest patches but never two neighbours; a line fit through three readings in any order; untrained dynamics move straight, treat shapes as a set, and an absent shape neither moves nor pushes; the dynamics loss is zero for straight motion and ignores empty slots; the state handed to the drawing holds displacements; a rollout report draws from exactly those numbers (with an empty slot, which the first version of the test never built); sub-steps still start straight and report each frame's displacement; and when another model draws, the numbers are still made over the reader's own model. Lesson 42 breaks the no-neighbours rule.
+Find, then carry forward adds `tests/test_rollout.py` (9): the reader's targets mark each shape's patch and an absent slot neither marks nor unmarks one; it takes the strongest patches but never two neighbours; a line fit through three readings in any order; untrained dynamics move straight, treat shapes as a set, and an absent shape neither moves nor pushes; the dynamics loss is zero for straight motion and ignores empty slots; the state handed to the drawing holds displacements; a rollout report draws from exactly those numbers (with an empty slot, which the first version of the test never built); sub-steps still start straight and report each frame's displacement; and when another model draws, the numbers are still made over the reader's own model. `dynamics-check` adds five: the simulator restarted from its own velocity continues the clip (and a frame's displacement is not that velocity); with the exact physics as the dynamics every arm is perfect and the turn is whole; a dynamics that ignores collisions is blamed for the collision, not the approach; collisions in one frame stay pairs; and the portal starts a check only for a real rollout. Lesson 42 breaks the no-neighbours rule.
 
 G4b adds `tests/test_clip.py` (13): the reader on every scene and on a wrong size and place,
 a corpus that never draws its held-out combinations, scene captions round-tripping while shapes
