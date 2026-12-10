@@ -944,7 +944,11 @@ and `bounce-report flow-collide-shapes-cond --state-from rollout --rollout rollo
 draws from them: colliding 12.1 → **19.0%** within 2 px, seen 45.2% (doc 26 § Find, then carry
 forward; Pictures tab → Find, then carry forward). Ten sub-steps a frame
 (`configs/rollout-collide-k10.yaml`) make better numbers (39.1%) and drawings (22.5%); training
-the five-step version four times as long made it worse (doc 26 § Better dynamics).
+the five-step version four times as long made it worse (doc 26 § Better dynamics). Then the
+drawing itself: `scripts/audio.sh flow-collide-shapes-cond-sharp` retrains it with 0.3 px of
+noise on the numbers it is given instead of 1.5, and handed the true numbers it draws **100%**
+of colliding clips within 2 px (was 66.4%); `bounce-report flow-collide-shapes-cond-sharp
+--state-from rollout --rollout rollout-collide-k10` draws it from the learned numbers.
 
 **How you know G2 worked:** first run, 56 minutes on the card: 99% of seen captions and 100% of
 the never-seen purple triangles drawn right, against 89% / 70% for the best G1, no copies.

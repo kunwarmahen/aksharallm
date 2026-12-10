@@ -87,3 +87,7 @@ the head itself is what is left to improve. Averaging eight readings of it chang
 The fix was to stop asking an average of the patches where a shape is: a per-patch reader
 finds the shapes in the given frames (0.31 px against the head's ~1.5) and a small learned
 dynamics carries them forward; drawn from those numbers, colliding clips go 12.1 → 19.0%.
+And the 66.4% from true numbers was the training noise's doing: retrained with 0.3 px of noise
+on its tokens instead of 1.5 (`flow-collide-shapes-cond-sharp`), the same drawing draws 100% of
+colliding clips within 2 px from true numbers. Noise on an input teaches a model how far to
+trust it.

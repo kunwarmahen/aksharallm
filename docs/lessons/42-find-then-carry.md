@@ -80,3 +80,8 @@ alone:
 Drawn from the reader-and-learned-motion numbers, colliding clips go 12.1 → **19.0%** and seen
 clips reach 45.2%. The drawing still loses about half of what its numbers carry. With ten
 sub-steps a frame (`rollout-collide-k10`) the numbers reach 39.1% and the drawings 22.5%.
+The half that was lost was the drawing's training, not its ability: retrained with less
+noise on its numbers (`flow-collide-shapes-cond-sharp`), it draws 100% of colliding clips
+within 2 px from true numbers, so better numbers are now the whole game. The reader stays
+tied to the model it was trained beside; `bounce-report --state-from rollout` makes the
+numbers there and hands them to whichever model draws.

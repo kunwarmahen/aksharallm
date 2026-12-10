@@ -481,6 +481,15 @@ s_per_step`, the same arithmetic the trainer does. That is what makes a run *alr
 progress* under the old code show an ETA without being restarted, and it is the general
 rule: **prefer deriving a number from what is on disk over asking the user to restart.**
 
+The same goes for seconds per step itself. A trainer that stamps every row with its wall-clock
+`time` but logs no `s_per_step` (the picture line's rollout trainer did exactly that, 2026-12-08)
+still gets an ETA: `runlog.latest` derives it from the last two stamped rows of one stretch (the
+same `part`, steps rising, no session bracket between them, since a resume's gap is not a step).
+That trainer had a second fault worth naming: it wrote no `train.pid` and was missing from
+`TRAINERS`, so the dashboard called it **idle** while it trained, and an idle run's ETA tile is
+always a dash. A new trainer needs both: the pid file in its own run directory and an entry in
+`TRAINERS` (portal and `scripts/stop.sh`), or the page cannot tell it is running.
+
 One naming rule, learned by breaking it: a session record must not carry a bare `val_loss`.
 Every reader that scans for evals matches on that key and then indexes the record by a
 `step` it does not have — it turned the whole run report into `KeyError: 'step'`. Session
