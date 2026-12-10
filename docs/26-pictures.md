@@ -2282,6 +2282,29 @@ reads the hidden states of the model it was trained beside, and the report refus
 drawer); `bounce-report --state-from rollout` now makes the numbers over the reader's own model
 and hands them to whichever model draws, and the report runs again in the next night window.
 
+**Measured (night of 2026-12-10): cond-sharp drawn from k10's numbers.** Same 1,140 clips, same
+numbers, within 2 px in every judged frame:
+
+| | cond, from k10 | **cond-sharp, from k10** | the numbers themselves | from pixels (exact physics) |
+|---|---|---|---|---|
+| seen | 46.4% | **53.4%** | 57.1% | 83.6% |
+| colliding | 22.5% | **36.0%** | 39.1% | 74.8% |
+| apart | | 80.5% | 85.0% | 97.2% |
+| purple triangles | 36.7% | **42.5%** | 49.2% | 70.0% |
+| triangles colliding | 6.7% | **25.8%** | 31.7% | 58.3% |
+
+Paired, cond-sharp against cond: seen 111–48 (p 6e-7), colliding **90–16 (p 1e-13)**, purple
+triangles 17–10 (p 0.25), triangles colliding 29–6 (p 1e-4). Against its own numbers: colliding
+35–18 (p 0.03), seen 58–25. On colliding clips it is within 1/2/3/4 px on 3.7 / 36.0 / 63.4 /
+79.9%, follows the collision on 99.4% of frames, and its median error grows 0.6 → 2.4 px from
+frame 4 to 8.
+
+**The drawing now keeps 92% of what it is handed** (36.0 of 39.1 on colliding clips; cond kept
+58%), so this is the best single draw so far, and the whole remaining gap is in the numbers.
+Splitting that gap on colliding clips (`rollout-check`): from a true start the learned dynamics
+reaches 55.9% where the exact simulator reaches 100, and the reader's start alone costs 36
+points (64.0% with exact physics). The two compound to 39.1%.
+
 ## Traps to keep
 
 1. **A score that borrows a name it does not earn.** There is no FID here: FID needs a

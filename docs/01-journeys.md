@@ -948,7 +948,9 @@ the five-step version four times as long made it worse (doc 26 § Better dynamic
 drawing itself: `scripts/audio.sh flow-collide-shapes-cond-sharp` retrains it with 0.3 px of
 noise on the numbers it is given instead of 1.5, and handed the true numbers it draws **100%**
 of colliding clips within 2 px (was 66.4%); `bounce-report flow-collide-shapes-cond-sharp
---state-from rollout --rollout rollout-collide-k10` draws it from the learned numbers.
+--state-from rollout --rollout rollout-collide-k10` draws it from the learned numbers:
+colliding clips **36.0%** within 2 px (cond 22.5%; the numbers themselves 39.1%), so the drawing
+keeps 92% of what it is handed and the numbers are the whole remaining gap.
 
 **How you know G2 worked:** first run, 56 minutes on the card: 99% of seen captions and 100% of
 the never-seen purple triangles drawn right, against 89% / 70% for the best G1, no copies.

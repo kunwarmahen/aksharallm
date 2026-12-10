@@ -89,5 +89,5 @@ finds the shapes in the given frames (0.31 px against the head's ~1.5) and a sma
 dynamics carries them forward; drawn from those numbers, colliding clips go 12.1 → 19.0%.
 And the 66.4% from true numbers was the training noise's doing: retrained with 0.3 px of noise
 on its tokens instead of 1.5 (`flow-collide-shapes-cond-sharp`), the same drawing draws 100% of
-colliding clips within 2 px from true numbers. Noise on an input teaches a model how far to
-trust it.
+colliding clips within 2 px from true numbers, and from the learned numbers 36.0% against
+their own 39.1% (cond: 22.5%). Noise on an input teaches a model how far to trust it.
