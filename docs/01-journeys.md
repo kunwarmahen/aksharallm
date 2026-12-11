@@ -959,7 +959,10 @@ the outgoing velocity (0.32 px/frame) are at that scale (doc 26 § Where the dyn
 `python -m aksharallm.pictures.train_rollout configs/rollout-collide-contact.yaml` trains the
 same dynamics with its pairs allowed to act only through a learned contact gate, along the line
 of centres, equal and opposite (doc 26 § A dynamics that waits for contact); score it with
-`dynamics-check rollout-collide-contact` beside k10.
+`dynamics-check rollout-collide-contact` beside k10. Its first run (night of 2026-12-11)
+diverged to NaN at step ~13,500 and saved those weights, so it scores 0%; up to step 12,000 it
+was level with k10, not ahead. The contact term needs bounds and the trainer a best checkpoint
+before it runs again.
 
 **How you know G2 worked:** first run, 56 minutes on the card: 99% of seen captions and 100% of
 the never-seen purple triangles drawn right, against 89% / 70% for the best G1, no copies.

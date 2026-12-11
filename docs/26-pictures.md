@@ -2354,7 +2354,7 @@ That reading explains both halves of the gap:
   is why reader + exact stops at 64%. Even perfect dynamics cannot get past roughly that from
   this reader.
 
-### A dynamics that waits for contact (built 2026-12-10, queued for the night of 12-11)
+### A dynamics that waits for contact (built 2026-12-10, run the night of 12-11: it diverged)
 
 Both of the dynamics' losses come from what its pair messages are free to do: act before the
 shapes touch, and push across the line of centres. `dynamics_kind: contact`
@@ -2390,6 +2390,33 @@ train, `rollout-check`, `dynamics-check`, `flow-collide-shapes-cond-sharp` drawn
 paired against the same drawing from k10's). **What would say it worked:** the approach error at
 contact falling from 0.36 px toward the 0.18 px seen near walls, the across error near zero, and
 "learned" on colliding clips above k10's 57.2%. The ceiling from the reader stays near 64%.
+
+**What happened (night of 2026-12-11): the run diverged, and nothing it saved can be scored.**
+It trained like k10 for 12,500 steps, then the loss went 0.029 → 464 (step 13,000) → 7,655 →
+NaN by step 14,000. It kept training on NaN until step 60,000 and saved those weights, so
+`rollout-check`, `dynamics-check` and the drawing all read 0% (every number NaN). There is no
+result here about contact, only about the run.
+
+| validation, median worst error over 5 frames (px) | step 4,000 | 8,000 | 12,000 |
+|---|---|---|---|
+| k10 (free pair messages) | 3.58 | 2.21 | 2.28 |
+| contact | 3.70 | 2.07 | 2.74 |
+
+Before it blew up, it was **level with k10, not ahead of it** (k10 went on to 1.71 at step
+20,000). It was also **2.3 times faster** a step (0.10 s against 0.23 s), because one scalar per
+pair is cheaper than a message network. The loss was already spikier than k10's from step 3,500
+(0.03 → 0.10 and back).
+
+Two things let it fail this way, and both are worth fixing before it runs again:
+
+* **Nothing in the contact term is bounded.** `g` is a plain linear output applied every sub-step
+  (ten a frame), and the gate width `w` is `exp(log_w)` with no floor. A pair that ends up
+  overlapping can be pushed harder each sub-step than the last; a gate that narrows toward a
+  step function makes the gradient with respect to distance arbitrarily large. Gradient clipping
+  at 1.0 limits a step's size, not a forward pass that has already overflowed.
+* **The trainer keeps the last weights, not the best, and never checks for a non-finite loss.**
+  `train_rollout.py` saves once, at the end. Every other trainer in the repo keeps a best
+  checkpoint; this one did not need to while the free version was stable.
 
 ## Traps to keep
 
