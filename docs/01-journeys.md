@@ -971,7 +971,8 @@ keeps only 64%), and its 0.31 px is the autoencoder latent's, not its own: blob 
 given frames' pixels are 0.12 px off. `python -m aksharallm.pictures.train_rollout
 configs/rollout-collide-sharp.yaml` trains a reader of the pixels (`reader_kind: pixels`) and
 borrows k10's dynamics unchanged; score it with `rollout-check rollout-collide-sharp` beside k10
-(doc 26 § A sharper reader).
+(Pictures tab → *Find, then carry forward*: pick the run, and the table says which reader made it;
+doc 26 § A sharper reader).
 
 **How you know G2 worked:** first run, 56 minutes on the card: 99% of seen captions and 100% of
 the never-seen purple triangles drawn right, against 89% / 70% for the best G1, no copies.

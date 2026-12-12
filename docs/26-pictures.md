@@ -20,12 +20,14 @@ circles" and writes those integers. The rest of the chapter goes the way real im
 | G4c, larger | the same recipe at 128×128, same compression and token count | autoencoder top 5 31% (was 26%); drawings sharper but top 5 at g1 18% vs 22% (p 0.025) | [Larger photos](#larger-photos-built-2026-11-24) |
 | G5 | eight frames at once: shapes that move as the caption says | every frame right and moved the right way: 86% seen, 87% on circles moving up (never trained), motion 98–100%; a 39M model 95% / 97.5% | [G5](#g5-moving-pictures-2026-11-25) |
 | G5b | bouncing shapes: the next frames predicted from the first, against the simulator | two given frames: bounces learned but speed misread, 20% of seen clips within 2 px in every frame; three given 74%; **four given 97%** | [G5b](#g5b-bouncing-shapes-2026-11-27) |
-| G5c | collisions: the shapes also bounce off each other, elastically (the exact physics from the pixels: 75% of colliding clips) | learned which way shapes turn (94% of after-collision frames, vs 3% for the bounce-only model) but not exactly: 3.3% of colliding clips within 2 px (walls-only 4.0%), **6.9% at twice the steps**; colliding triangles, never trained, follow in 44–50%; a held-out collision **angle** follows in 91% (the rule transfers); 2× size and 4× data no better than 2× steps | [G5c](#g5c-collisions-2026-12-01) |
+| G5c | collisions: the shapes also bounce off each other, elastically (the exact physics from the pixels: 75% of colliding clips) | learned which way shapes turn (94% of after-collision frames, vs 3% for the bounce-only model) but not exactly: 3.3% of colliding clips within 2 px (walls-only 4.0%), **6.9% at twice the steps**; colliding triangles, never trained, follow in 44–50%; a held-out collision **angle** follows in 91% (the rule transfers); 2× size and 4× data no better than 2× steps. Then the problem was posed as numbers: a state head (10.1%), drawn from its numbers (12.1%), and **find, then carry forward** (a per-patch reader + learned dynamics): **36.0%** of colliding clips drawn within 2 px from k10's numbers (the numbers 39.1%; from true numbers it draws 100%). A contact-only dynamics ties k10; a reader of the given frames' pixels is queued (12-13) | [G5c](#g5c-collisions-2026-12-01) |
 
-Lessons 29–39 break one piece each: the judge, guidance, the velocity, the latent's scale, a
+Lessons 29–42 break one piece each: the judge, guidance, the velocity, the latent's scale, a
 held-out phrasing, the contrastive targets, the side the padding goes on, the sign of the
-adversary, which way is up in a picture, a judge that looks without measuring, and a collision
-that forgets to ask whether the shapes are approaching.
+adversary, which way is up in a picture, a judge that looks without measuring, a collision
+that forgets to ask whether the shapes are approaching, a consensus of several draws
+that averages nothing, a state head whose slots may swap shapes from frame to frame, and a
+reader allowed to take neighbouring patches.
 
 ```mermaid
 flowchart LR
