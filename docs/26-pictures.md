@@ -2497,6 +2497,75 @@ itself only manages 82% when nudged a quarter pixel before contact: what is left
 and a network fitted by mean-squared error over mostly-easy frames reaches about a third of a
 pixel and stops. k10 stays the dynamics to use; `rollout-collide-contact` is kept for the record.
 
+
+### A sharper reader (built 2026-12-12, queued for the night of 12-13)
+
+After the contact rerun, the biggest loss left is the reader's: started from its numbers, the
+*exact* simulator keeps only 64% of colliding clips, against 100% from the true state. Its error,
+0.31 px (median of each clip's worst given-frame centre), turns out not to be the reader's own
+fault. It reads the flow model's patch states, and those come from the autoencoder's latent of
+the given frames; that latent alone moves a shape's centre by up to ~0.3 px (the originals
+through `ae-shapes` read back with a worst error of 0.31 px). No reader of those states can be
+sharper than the latent it sits on.
+
+The given frames themselves are sharper. Measured on 300 collide test clips, blob centres read
+off the true frames (minus each shape's mean centroid offset) are:
+
+| reading the given frames | per frame, median | per frame, p90 | worst over a clip, median |
+|---|---|---|---|
+| the hidden-state reader (`rollout-collide`) | | | 0.31 px |
+| blob centres off the pixels | 0.12 px | 0.26 px | 0.24 px |
+| the same, fitted as a straight line over the 3 frames (last frame) | 0.11 px | 0.24 px | |
+
+And the simulator-from-pixels baseline, which is exactly this reading followed by the exact
+physics, keeps 74.8% of colliding clips. The nudged simulator says how much more is there: 95%
+at 0.1 px.
+
+```mermaid
+flowchart LR
+    G["the 3 given frames<br/>(true pixels)"] --> M["foreground mask<br/>(colour left out)"]
+    M --> C["PixelReader<br/>dilated CNN, one output a pixel"]
+    C --> H["heat: is a centre nearest here?<br/>offset: where, within 1.5 px"]
+    H --> R["the count strongest pixels,<br/>none within 4 px of another"]
+    R --> L["straight line over 3 frames"]
+    L --> D["k10's dynamics, unchanged"]
+    D --> N["numbers for the drawing"]
+```
+
+`reader_kind: pixels` (`rollout.PixelReader`) is the same detector as before, moved onto pixels:
+
+* **One output per pixel, no downsampling.** Six residual 3x3 blocks with dilations 1, 2, 4, 8,
+  2, 1 see about 19 px each way, more than a shape (radius ~5.8 px). 126K parameters.
+* **It reads the foreground mask, not colour.** Purple triangles are held out; a reader that saw
+  colour could learn that purple never comes as a triangle. Shapes are hard-edged on a flat
+  background, so the mask loses no position.
+* **It is taught the nominal centre**, the one the physics moves, not the blob centre, so it
+  learns each shape's centroid offset (a triangle's blob sits below its centre) instead of having
+  it subtracted as an average.
+* **The offset is taught at every pixel within 1.5 px of a centre**, not only at the nearest, so
+  whichever of them wins the heat map, its offset was trained.
+* **Training data is free**: every frame of the 45,600 training clips rendered once from the
+  corpus's facts and seeds (20 s in a fork pool), 32 clips x 8 frames a step, and the best reader
+  by validation is kept.
+
+`configs/rollout-collide-sharp.yaml` changes the reader and nothing else: `dynamics_from` borrows
+k10's dynamics exactly (a test pins the config against k10's), so in `rollout-check` the
+truth+learned column must come out identical to k10's and every other difference is the reader's.
+The trainer prints the blob-centre number on the same validation frames beside its own, as the
+bar to clear. `rollout-check` records which reader made a result (`"reader": "pixels"`), and the
+Pictures tab's table follows the rollout run picked above it.
+
+This is a change in what the reader is allowed to see, and it is deliberate: the given frames are
+the input the drawing is handed, and the simulator-from-pixels baseline already reads them. It
+stops the reader from being bound to the flow model it was trained beside, too: any drawing model
+can use it.
+
+**What would say it worked:** given px well under 0.24 (the blob bar), reader+exact on colliding
+clips from 64% toward the 75% of simulator-from-pixels and past it, reader+learned above k10's
+39.1%, and the drawing from its numbers above 36.0%. It runs in the night window
+(`logs/queue/sharp-1213.sh`: train, `rollout-check`, `flow-collide-shapes-cond-sharp` drawn from
+its numbers, paired against the same drawing and numbers from k10).
+
 ## Traps to keep
 
 1. **A score that borrows a name it does not earn.** There is no FID here: FID needs a
@@ -2548,7 +2617,7 @@ pixel and stops. k10 stays the dynamics to use; `rollout-collide-contact` is kep
 | 22 | [`pictures/video.py`](../aksharallm/pictures/video.py) → `render_clip`, `motion_of`, `judge_clip`, `encode_video_latents` · [`flow.py`](../aksharallm/pictures/flow.py) → `FlowModel.forward` (5-D input, `frame_emb`) | G5: the clip corpus as descriptions and seeds, the judge on every frame plus the centre's motion, every frame to the latent, and the flow model over eight frames in one sequence |
 | 23 | [`pictures/bounce.py`](../aksharallm/pictures/bounce.py) → `trajectory`, `state_of`, `judge`, `baseline` · [`flow.py`](../aksharallm/pictures/flow.py) → `flow_loss`, `sample` (`context_frames`) | G5b: the physics and its one rule about the given frames, the judge against the simulator, the two baselines, and the given frames held clean, fixed and loss-free. G5c: `_collide_path` (sub-steps, the approach test, the impulse), `CONTACT`, `CLEAN`, `held_out`'s colliding triangles, the `walls only` guess, `follows`, and the collide-angle world (`VERTICAL_DEG`, `shape-v`, `collides_vertically`). Several draws: `pool` (the bias/spread identity), `several`, `draws_report` (`DRAW_SEED`) |
 | 24 | [`flow.py`](../aksharallm/pictures/flow.py) → `state_loss`, `FlowModel.state_head`, `flow_loss(state=)`, `sample(states=)`, `noisy_cond`, `FlowModel.cond_tokens`, `read_head`, `align_reads` · [`bounce.py`](../aksharallm/pictures/bounce.py) → `clip_state`, `corpus_states`, `head_verdict` · [`train_flow.py`](../aksharallm/pictures/train_flow.py) → `state_batch`, `evaluate` | the state head: one shape-to-slot assignment per clip and the first n slots, the head's loss on the same forward pass, val kept to the velocity, the head read halfway along the path, and judged like a drawing. The second try: `state_t0` (the rows put at t = 0 in `flow_loss`, the only ones the state loss reads), the read at the sampler's first step, and `evaluate`'s two passes |
-| 25 | [`rollout.py`](../aksharallm/pictures/rollout.py) → `ShapeReader`, `fit_line`, `Dynamics`, `ContactDynamics`, `dynamics_loss`, `guarded_step`, `BestWeights`, `carry_forward`, `breakdown_clip` · [`train_rollout.py`](../aksharallm/pictures/train_rollout.py) · [`__main__.py`](../aksharallm/pictures/__main__.py) → `cmd_rollout_check`, `cmd_dynamics_check` · [`bounce.py`](../aksharallm/pictures/bounce.py) → `collide_states` | find, then carry forward: the per-patch reader (a logit and an offset, no two neighbours), the line fit across frames, the pair-message dynamics that starts straight and reports each frame's displacement, and the four-way decomposition; then where the dynamics loses: three rollouts per clip split at its first event, and the simulator restarted from its own velocity (not the frame's displacement); the trainer skips non-finite steps and saves its best-by-val weights, never NaN ones |
+| 25 | [`rollout.py`](../aksharallm/pictures/rollout.py) → `ShapeReader`, `PixelReader`, `frame_input`, `fit_line`, `Dynamics`, `ContactDynamics`, `dynamics_loss`, `guarded_step`, `BestWeights`, `carry_forward`, `breakdown_clip` · [`train_rollout.py`](../aksharallm/pictures/train_rollout.py) · [`__main__.py`](../aksharallm/pictures/__main__.py) → `cmd_rollout_check`, `cmd_dynamics_check` · [`bounce.py`](../aksharallm/pictures/bounce.py) → `collide_states` | find, then carry forward: the per-patch reader (a logit and an offset, no two neighbours), the line fit across frames, the pair-message dynamics that starts straight and reports each frame's displacement, and the four-way decomposition; then where the dynamics loses: three rollouts per clip split at its first event, and the simulator restarted from its own velocity (not the frame's displacement); the trainer skips non-finite steps and saves its best-by-val weights, never NaN ones; the pixel reader (one output a pixel, offset taught at every pixel near a centre, colour left out) and `render_masks` in the trainer |
 | 24 | [`portal/pictures.py`](../aksharallm/portal/pictures.py) · [`static/js/pictures.js`](../aksharallm/portal/static/js/pictures.js) | the Pictures tab: reports with the gallery inlined (paths re-checked to sit inside `logs/pictures/`), compare, inline Draw, jobs through `portal/jobs.py` |
 
 Tests: `tests/test_pictures.py`. They cover the reader on every count × colour × shape, the

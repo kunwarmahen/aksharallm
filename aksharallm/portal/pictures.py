@@ -248,7 +248,7 @@ class Pictures:
             try:
                 d = json.loads(p.read_text())
                 out.append({"name": p.name, "run": d.get("run"), "flow": d.get("flow"),
-                            "rows": d["rows"]})
+                            "reader": d.get("reader", "hidden"), "rows": d["rows"]})
             except (OSError, ValueError, KeyError, TypeError):
                 continue
         return out

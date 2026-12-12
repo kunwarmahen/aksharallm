@@ -397,6 +397,7 @@ function loadBounce(res) {
     ? 'The collide corpus is not written yet: World collide, then Write the corpus (~10 min).'
     : c.latents ? 'data/vision/collide48k and its latents are ready.'
       : 'data/vision/collide48k is written; its latents are made when the run starts.');
+  pc.lastRes = res;
   loadRollouts(res);
   return showBounceReport($('#pc-bounce-report').value || null);
 }
@@ -415,7 +416,13 @@ function loadRollouts(res) {
   $('#pc-bounce-from-state').innerHTML = '<option value="">its own head</option>'
     + runs.map((r) => `<option value="${escHtml(r.run)}">rollout ${escHtml(r.run)}</option>`).join('');
   if (keepS && runs.some((r) => r.run === keepS)) $('#pc-bounce-from-state').value = keepS;
-  const chk = (res.rollout_checks || [])[0];
+  renderRolloutCheck(res);
+}
+
+// the rollout-check of the run picked above (else the latest), saying which reader made it
+function renderRolloutCheck(res) {
+  const checks = res.rollout_checks || [];
+  const chk = checks.find((c) => c.run === $('#pc-rollout').value) || checks[0];
   if (!chk) {
     $('#pc-rollout-table').innerHTML = '<tr><td>No rollout scored yet: train one '
       + '(<code>python -m aksharallm.pictures.train_rollout configs/rollout-collide-sub.yaml</code>), '
@@ -424,7 +431,9 @@ function loadRollouts(res) {
   }
   const cols = ['truth+exact', 'reader+exact', 'truth+learned', 'reader+learned', 'state head']
     .filter((k) => Object.values(chk.rows).some((r) => r[k] !== undefined));
-  $('#pc-rollout-table').innerHTML = `<caption>${escHtml(chk.run)}: within 2 px in every predicted frame, numbers only</caption>`
+  const reader = chk.reader === 'pixels' ? "the reader reads the given frames' pixels"
+    : "the reader reads the flow model's patch states";
+  $('#pc-rollout-table').innerHTML = `<caption>${escHtml(chk.run)} (${reader}): within 2 px in every predicted frame, numbers only</caption>`
     + '<tr><th></th><th>n</th><th>given px</th>' + cols.map((k) => `<th>${escHtml(k)}</th>`).join('') + '</tr>'
     + Object.entries(chk.rows).map(([g, r]) => `<tr><td>${escHtml(g)}</td><td>${fmt.int(r.n)}</td>`
       + `<td>${r.given_px_median.toFixed(2)}</td>` + cols.map((k) => `<td>${pct(r[k])}</td>`).join('') + '</tr>').join('');
@@ -645,6 +654,7 @@ registerTab('pictures', {
       draws: Number($('#pc-bounce-draws').value) || 1,
       rollout: $('#pc-bounce-from-state').value || null,
     });
+    $('#pc-rollout').onchange = () => { if (pc.lastRes) renderRolloutCheck(pc.lastRes); };
     $('#pc-rollout-check').onclick = () => pc.job.start({ kind: 'rollout-check', rollout: $('#pc-rollout').value });
     $('#pc-dynamics-check').onclick = () => pc.job.start({ kind: 'dynamics-check', rollout: $('#pc-rollout').value });
     $('#pc-bounces').onclick = () => pc.job.start({ kind: 'bounces', world: $('#pc-bounce-world').value || 'bounce' });

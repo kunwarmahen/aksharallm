@@ -411,3 +411,103 @@ def test_weights_that_are_not_finite_are_never_saved(tmp_path):
         R.save_parts(tmp_path, R.RolloutConfig(dynamics_kind="contact", dynamics_hidden=16),
                      reader, dyn, {"flow": "x"})
     assert not (tmp_path / "rollout.pt").exists()
+
+
+# ---- the sharper reader: the given frames' pixels (docs/26 § A sharper reader) ----------------
+
+def test_the_pixel_reader_marks_the_nearest_pixel_and_an_absent_slot_marks_nothing():
+    reader = R.PixelReader(width=8, blocks=1)
+    centres = torch.tensor([[[10.6, 20.4], [5.49, 63.0], [0.0, 0.0]]])
+    cell, heat = reader.targets(centres, torch.tensor([[True, True, False]]))
+    assert cell[0, :2].tolist() == [11 * 64 + 20, 5 * 64 + 63]
+    assert heat[0].sum() == 2 and heat[0, 0] == 0
+
+
+def test_the_pixel_readers_offset_is_taught_at_every_pixel_near_a_centre():
+    """Whichever of the pixels around a centre wins the heat map, its offset must have been
+    taught, so the position loss reads all of them: one wrong neighbour must cost."""
+    reader = R.PixelReader(width=8, blocks=1)
+    centres = torch.tensor([[[10.2, 20.0]]])
+    pres = torch.tensor([[True]])
+    good = centres[0, 0].expand(64 * 64, 2).clone()
+
+    def loss_with(where):
+        reader.forward = lambda x: (torch.zeros(1, 64 * 64), where[None])
+        return reader.loss(torch.zeros(1, 1, 64, 64), centres, pres)[2]
+    assert loss_with(good) == 0
+    bad = good.clone()
+    bad[11 * 64 + 20] += 1.0                         # a neighbour, not the nearest pixel (10, 20)
+    assert loss_with(bad) > 0
+
+
+def test_the_pixel_reader_takes_the_strongest_pixels_but_none_close_to_one_taken():
+    reader = R.PixelReader(width=8, blocks=1)
+    logits = torch.full((64 * 64,), -5.0)
+    a, b, c = 10 * 64 + 10, 10 * 64 + 13, 40 * 64 + 40     # b is 3 px from a: the same shape
+    logits[a], logits[b], logits[c] = 3.0, 2.9, 1.0
+    where = reader.mids.clone()
+    reader.forward = lambda x: (logits[None], where[None])
+    got = reader.read(torch.zeros(1, 1, 64, 64), [2])[0]
+    assert got.tolist() == [[10.0, 10.0], [40.0, 40.0]]
+
+
+def test_the_pixel_reader_is_blind_to_colour():
+    """Purple triangles are held out: a reader that saw colour could learn they never occur."""
+    from aksharallm.pictures import bounce as Bo
+    item = Bo.test_set(n_seen=1, n_each=0, world="collide")[0]
+    f = dict(item["fact"])
+    red, blue = (Bo.render_bounce({**f, "colour": col}, item["seed"])[:3] for col in ("red", "blue"))
+    assert not np.array_equal(red, blue)
+    assert torch.equal(R.frame_input(red), R.frame_input(blue))
+    assert R.frame_input(red).shape == (3, 1, 64, 64) and R.frame_input(red).sum() > 0
+
+
+def test_a_saved_pixel_reader_loads_as_one(tmp_path):
+    reader = R.PixelReader(width=8, blocks=2)
+    dyn = R.make_dynamics("pairs", 16, 1)
+    R.save_parts(tmp_path, R.RolloutConfig(), reader, dyn, {"flow": "x"})
+    back, _, blob = R.load_parts(tmp_path)
+    assert isinstance(back, R.PixelReader) and blob["reader_shape"]["kind"] == "pixels"
+    x = torch.rand(2, 1, 64, 64)
+    assert torch.equal(back(x)[0], reader.eval()(x)[0])
+
+
+def test_carry_forward_reads_a_pixel_reader_off_the_given_frames(monkeypatch):
+    """A pixel reader reads the true given frames, and the flow model's states are never asked
+    for; the centres it returns are what the given frames hold."""
+    from aksharallm.pictures import bounce as Bo
+    from aksharallm.pictures.flow import FlowConfig
+    monkeypatch.setattr(R, "given_hidden", lambda *a, **k: (_ for _ in ()).throw(AssertionError("asked")))
+
+    class Blobs(R.PixelReader):
+        def read(self, x, counts):                   # blob centres of the mask it is handed
+            from aksharallm.pictures.reader import blobs
+            out = []
+            for m, n in zip(x[:, 0].numpy().astype(bool), counts):
+                out.append(np.stack([b.mean(0) for b in blobs(m)])[:n])
+            return out
+
+    class M:
+        fc = FlowConfig(context_frames=3, state_cond=True)
+    items = Bo.test_set(n_seen=3, n_each=0, world="collide")
+    true = np.stack([Bo.render_bounce(it["fact"], it["seed"]) for it in items])
+    res = R.carry_forward(M(), None, Blobs(width=8, blocks=1), R.make_dynamics("pairs", 16, 1),
+                          items, true, "cpu")
+    for it, r in zip(items, res):
+        st, _ = Bo.clip_state(it["fact"], it["seed"])
+        n = it["fact"]["count"]
+        off = Bo.centroid_offset(it["fact"]["shape"])
+        for t in range(3):
+            assert Bo.position_error(r["given"][t] - off, st[t, :n, :2]) < 0.6
+
+
+def test_the_sharp_run_is_k10_with_a_pixel_reader_and_k10s_own_dynamics():
+    from aksharallm.config import config_to_dict
+    from aksharallm.pictures.train_rollout import load_rollout_config
+    a = config_to_dict(load_rollout_config("configs/rollout-collide-k10.yaml"))
+    b = config_to_dict(load_rollout_config("configs/rollout-collide-sharp.yaml"))
+    for d in (a, b):
+        d.pop("name"), d.pop("out_dir")
+    assert {k for k in a if a[k] != b[k]} == {"reader_kind", "reader_from", "reader_steps", "dynamics_from"}
+    assert b["reader_kind"] == "pixels" and b["reader_from"] is None
+    assert b["dynamics_from"] == "checkpoints/rollout-collide-k10/rollout.pt"

@@ -1,0 +1,21 @@
+# G5c, a sharper reader (docs/26 § A sharper reader). The hidden-state reader reads the flow
+# model's patch states, which come from the autoencoder's latent, and that latent alone moves a
+# shape's centre by ~0.3 px: its 0.31 px is the latent's, so starting the exact simulator from it
+# keeps only 64% of colliding clips. This reader reads the given frames' pixels instead (blob
+# centres off them are 0.12 px off, median) with a small learned CNN, and keeps k10's dynamics
+# unchanged, so rollout-check against rollout-collide-k10 changes the reader and nothing else.
+rollout:
+  name: rollout-collide-sharp
+  flow: checkpoints/flow-collide-shapes-cond/ckpt_best.pt
+  latents: data/pictures/latents-ae-shapes-collide48k
+  out_dir: checkpoints/rollout-collide-sharp
+  reader_kind: pixels
+  reader_width: 48
+  reader_blocks: 6
+  reader_steps: 6000
+  reader_clips: 32
+  dynamics_from: checkpoints/rollout-collide-k10/rollout.pt
+  dynamics_substeps: 10
+  dynamics_batch: 2048
+  input_noise_px: 0.3
+  input_noise_vel_px: 0.2

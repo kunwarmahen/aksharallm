@@ -966,7 +966,12 @@ non-finite steps and keeping its best weights, the rerun (night of 12-12) traine
 **tied k10**: 55.8% of colliding clips from the true state (k10 55.9%), 36.0% from the reader
 (39.1%), drawn 32.2% (36.0%). Its approach error was larger (0.41 px), near walls too, so the
 quarter pixel is lost in how one shape is carried and bounced, not in the pair term; k10 stays
-the dynamics to use.
+the dynamics to use. The reader is the larger loss (from its numbers even the exact simulator
+keeps only 64%), and its 0.31 px is the autoencoder latent's, not its own: blob centres off the
+given frames' pixels are 0.12 px off. `python -m aksharallm.pictures.train_rollout
+configs/rollout-collide-sharp.yaml` trains a reader of the pixels (`reader_kind: pixels`) and
+borrows k10's dynamics unchanged; score it with `rollout-check rollout-collide-sharp` beside k10
+(doc 26 § A sharper reader).
 
 **How you know G2 worked:** first run, 56 minutes on the card: 99% of seen captions and 100% of
 the never-seen purple triangles drawn right, against 89% / 70% for the best G1, no copies.

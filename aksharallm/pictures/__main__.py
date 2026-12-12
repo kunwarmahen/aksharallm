@@ -951,12 +951,15 @@ def cmd_rollout_check(args) -> int:
     groups["apart"] = [i for i in groups["seen"] if i not in set(groups["colliding"])]
     for g in sorted({it["group"] for it in items} - {"seen"}):
         groups[g] = [i for i, it in enumerate(items) if it["group"] == g]
-    out = {"run": rp.name, "flow": rblob["flow"], "n": len(items), "seconds": round(time.time() - t0, 1),
+    kind = getattr(reader, "kind", "hidden")
+    out = {"run": rp.name, "flow": rblob["flow"], "reader": kind, "n": len(items), "seconds": round(time.time() - t0, 1),
            "rows": {g: {"n": len(ix), "given_px_median": float(np.median([given_err[i] for i in ix])),
                         **{k: float(np.mean([verdicts[k][i] for i in ix])) for k in cols}}
                     for g, ix in groups.items() if ix},
            "verdicts": {k: "".join("1" if v else "0" for v in vs) for k, vs in verdicts.items()}}
-    print(f"{rp.name}: reader + dynamics over {rblob['flow']}, {len(items)} collide test clips, "
+    seen_by = "the given frames' pixels" if kind == "pixels" else "the flow model's patch states"
+    print(f"{rp.name}: reader ({seen_by}) "
+          f"+ dynamics over {rblob['flow']}, {len(items)} collide test clips, "
           f"within {2:g} px in every predicted frame (numbers, nothing drawn), {out['seconds']}s\n")
     print(f"  {'':<22}{'n':>5}  {'given px':>8}  " + "  ".join(f"{k:>14}" for k in cols))
     for g, row in out["rows"].items():

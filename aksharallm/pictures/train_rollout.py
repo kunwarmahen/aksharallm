@@ -20,8 +20,8 @@ import numpy as np
 import torch
 
 from ..config import load_into
-from .rollout import (BestWeights, RolloutConfig, RolloutRunConfig, ShapeReader, dynamics_loss,
-                      guarded_step, make_dynamics, save_parts)
+from .rollout import (BestWeights, PixelReader, RolloutConfig, RolloutRunConfig, ShapeReader,
+                      dynamics_loss, frame_input, guarded_step, make_dynamics, save_parts)
 
 
 def load_rollout_config(path, overrides=None) -> RolloutConfig:
@@ -58,6 +58,61 @@ def reader_val(model, reader, ds, states, masks, device, n: int = 512) -> float:
                 cnt = int(masks[k].sum())
                 errs.append(max(position_error(reader.read(hid[j, t][None], [cnt])[0],
                                                states[k, t, :cnt, :2]) for t in range(c)))
+    return float(np.median(errs))
+
+
+def _render_one(args):
+    from .bounce import render_bounce
+    from .reader import foreground
+    fact, seed = args
+    return np.stack([foreground(f) for f in render_bounce(fact, seed)])
+
+
+def render_masks(latents: str, idx, progress=print) -> np.ndarray:
+    """`(len(idx), FRAMES, 64, 64)` uint8: every frame of those corpus clips as the foreground
+    mask the pixel reader reads (rendered from the manifest's facts and seeds, the same clips
+    the latents were encoded from), in a fork pool: ~3 ms a clip."""
+    import multiprocessing as mp
+    from .video import VideoManifest
+    d = Path(latents)
+    man = VideoManifest.load(Path(json.loads((d / "meta.json").read_text())["corpus"]) / "manifest.json")
+    jobs = [(man.facts[k], man.seeds[k]) for k in idx]
+    t0 = time.time()
+    with mp.get_context("fork").Pool(max(1, min(16, (os.cpu_count() or 2) - 1))) as pool:
+        out = np.stack(pool.map(_render_one, jobs, chunksize=256)).astype(np.uint8)
+    if progress:
+        progress(f"rendered {len(out):,} clips x {out.shape[1]} frames in {time.time() - t0:.0f}s")
+    return out
+
+
+def pixel_reader_val(reader, masks_px, states, masks, idx, c: int, device) -> float:
+    """`reader_val` for the pixel reader: median over val clips of the worst given-frame centre
+    error (px, best pairing), frames 0..c-1, against the nominal centres."""
+    from .bounce import position_error
+    errs = []
+    for j, k in enumerate(idx):
+        cnt = int(masks[k].sum())
+        x = torch.from_numpy(masks_px[j, :c].astype(np.float32))[:, None].to(device)
+        reads = reader.read(x, [cnt] * c)
+        errs.append(max(position_error(reads[t], states[k, t, :cnt, :2]) for t in range(c)))
+    return float(np.median(errs))
+
+
+def blob_val(masks_px, states, masks, idx, shapes, c: int) -> float:
+    """The same number for plain blob centres minus each shape's mean centroid offset: the
+    bar a learned pixel reader must clear."""
+    from .bounce import centroid_offset, position_error
+    from .reader import blobs
+    errs = []
+    for j, k in enumerate(idx):
+        cnt = int(masks[k].sum())
+        off = centroid_offset(shapes[k])
+        e = 0.0
+        for t in range(c):
+            big = [b for b in blobs(masks_px[j, t].astype(bool)) if len(b) >= 4]
+            got = np.stack([b.mean(0) for b in big]) - off if big else np.zeros((0, 2))
+            e = max(e, position_error(got, states[k, t, :cnt, :2]))
+        errs.append(e)
     return float(np.median(errs))
 
 
@@ -111,13 +166,24 @@ def main(argv=None) -> int:
     val_ds = VideoLatentDataset(cfg.latents, split="val", seed=cfg.seed + 1)
     states, masks = corpus_states(cfg.latents)
     cell_px = 64 / fc.grid
-    reader = ShapeReader(fc.d_model, fc.grid, cell_px, cfg.reader_hidden).to(device)
+    pixels = cfg.reader_kind == "pixels"
+    if cfg.reader_kind not in ("hidden", "pixels"):
+        raise SystemExit(f"reader_kind must be 'hidden' or 'pixels', not {cfg.reader_kind!r}")
+    if pixels and cfg.reader_from:
+        raise SystemExit("reader_from borrows a reader; a pixel reader is trained here")
+    reader = (PixelReader(cfg.reader_width, cfg.reader_blocks) if pixels else
+              ShapeReader(fc.d_model, fc.grid, cell_px, cfg.reader_hidden)).to(device)
     if cfg.reader_from:
         from .rollout import load_parts
         reader, _, rb = load_parts(cfg.reader_from, device)
         if Path(rb["flow"]).resolve() != Path(cfg.flow).resolve():
             raise SystemExit(f"{cfg.reader_from}'s reader read {rb['flow']}, not {cfg.flow}")
     dyn = make_dynamics(cfg.dynamics_kind, cfg.dynamics_hidden, cfg.dynamics_substeps).to(device)
+    dyn_steps = cfg.dynamics_steps
+    if cfg.dynamics_from:
+        from .rollout import load_parts
+        _, dyn, db = load_parts(cfg.dynamics_from, device)
+        dyn_steps = 0
     logf = open(out_dir / "train_log.jsonl", "a")
     # The run contract every trainer here keeps, so the portal sees a live run (not "idle")
     # and has a step budget for progress and ETA: our pid in the run directory, and a
@@ -127,28 +193,51 @@ def main(argv=None) -> int:
     from ..train.pretrain import claim_pid_file
     claim_pid_file(out_dir)
     run_t0 = time.time()
-    total = (0 if cfg.reader_from else cfg.reader_steps) + cfg.dynamics_steps
+    total = (0 if cfg.reader_from else cfg.reader_steps) + dyn_steps
 
     def log_session(event: str, **kw):
         logf.write(json.dumps({"event": event, "time": time.time(), "run": cfg.name, **kw}) + "\n")
         logf.flush()
 
     log_session("session_start", pid=os.getpid(), start_step=0, max_steps=total,
-                objective="rollout", batch_size=cfg.dynamics_batch)
+                objective="rollout",
+                batch_size=cfg.dynamics_batch if dyn_steps else cfg.reader_clips)
     print(f"=== {cfg.name} ===")
-    print(f"reads      {cfg.flow} (frozen): the final patch states of its {c} given frames, "
-          f"{fc.grid}x{fc.grid} patches of {cell_px:g} px")
+    if pixels:
+        print(f"reads      the {c} given frames' pixels (foreground mask, 64x64); "
+              f"{cfg.flow} draws from the result")
+    else:
+        print(f"reads      {cfg.flow} (frozen): the final patch states of its {c} given frames, "
+              f"{fc.grid}x{fc.grid} patches of {cell_px:g} px")
     print(f"reader     {sum(q.numel() for q in reader.parameters()) / 1e3:.0f}K params, "
           + (f"from {cfg.reader_from} (not trained here)" if cfg.reader_from else
+             f"pixels, {cfg.reader_blocks} dilated blocks x {cfg.reader_width}, {cfg.reader_steps} "
+             f"steps x {cfg.reader_clips} clips (every frame)" if pixels else
              f"{cfg.reader_steps} steps x {cfg.reader_batch}"))
-    print(f"dynamics   {sum(q.numel() for q in dyn.parameters()) / 1e3:.0f}K params, "
-          f"{cfg.dynamics_kind}, {cfg.dynamics_substeps} network step(s) a frame, "
-          f"{cfg.dynamics_steps} steps x {cfg.dynamics_batch}, rolled from frame {c} to the end "
-          f"(noise {cfg.input_noise_px} px on the start)")
+    if cfg.dynamics_from:
+        print(f"dynamics   from {cfg.dynamics_from} ({dyn.substeps} network step(s) a frame; "
+              f"not trained here)")
+    else:
+        print(f"dynamics   {sum(q.numel() for q in dyn.parameters()) / 1e3:.0f}K params, "
+              f"{cfg.dynamics_kind}, {cfg.dynamics_substeps} network step(s) a frame, "
+              f"{cfg.dynamics_steps} steps x {cfg.dynamics_batch}, rolled from frame {c} to the end "
+              f"(noise {cfg.input_noise_px} px on the start)")
     print(f"corpus     {len(train_ds):,} train / {len(val_ds):,} val clips ({cfg.latents})")
 
     # 1. the reader
     rng = np.random.default_rng(cfg.seed)
+    if pixels:
+        rv = train_pixel_reader(cfg, reader, train_ds, val_ds, states, masks, c, device, rng, logf)
+    else:
+        rv = train_hidden_reader(cfg, model, reader, train_ds, val_ds, states, masks, device, rng, logf)
+    reader.eval()
+    rest(cfg, model, reader, dyn, dyn_steps, train_ds, val_ds, states, masks, c, device, rng,
+         logf, rv, out_dir, log_session, run_t0)
+    return 0
+
+
+def train_hidden_reader(cfg, model, reader, train_ds, val_ds, states, masks, device, rng, logf) -> float:
+    c = model.fc.context_frames
     opt = torch.optim.AdamW(reader.parameters(), lr=cfg.reader_lr, weight_decay=0.0)
     t0 = time.time()
     for step in range(0 if cfg.reader_from else cfg.reader_steps):
@@ -175,7 +264,64 @@ def main(argv=None) -> int:
             logf.write(json.dumps(line) + "\n"); logf.flush()
             print(msg + f"  ({time.time() - t0:.0f}s)")
     reader.eval()
-    rv = reader_val(model, reader, val_ds, states, masks, device)
+    return reader_val(model, reader, val_ds, states, masks, device)
+
+
+def train_pixel_reader(cfg, reader, train_ds, val_ds, states, masks, c, device, rng, logf) -> float:
+    """The pixel reader on every frame of the training clips (rendered once), judged on the
+    given frames of the first 512 val clips, beside plain blob centres on the same frames."""
+    from .video import VideoManifest
+    tr = np.asarray(train_ds.index)
+    va = np.asarray(val_ds.index[:512])
+    px_tr = render_masks(cfg.latents, tr)
+    px_va = render_masks(cfg.latents, va)
+    man = VideoManifest.load(Path(json.loads((Path(cfg.latents) / "meta.json").read_text())["corpus"])
+                             / "manifest.json")
+    shapes = [f["shape"] for f in man.facts]
+    bv = blob_val(px_va, states, masks, va, shapes, c)
+    print(f"blob centres (minus each shape's mean offset) on the same val frames: worst given-frame "
+          f"error, median {bv:.2f} px")
+    logf.write(json.dumps({"part": "reader", "blob_val_px": bv, "time": time.time()}) + "\n")
+    opt = torch.optim.AdamW(reader.parameters(), lr=cfg.reader_lr, weight_decay=0.0)
+    F_ = px_tr.shape[1]
+    best = BestWeights()
+    t0 = time.time()
+    for step in range(cfg.reader_steps):
+        lr = cfg.reader_lr * min(1.0, (step + 1) / 200) * 0.5 * (1 + np.cos(np.pi * step / cfg.reader_steps))
+        for gp in opt.param_groups:
+            gp["lr"] = lr
+        j = rng.integers(0, len(tr), size=cfg.reader_clips)
+        x = torch.from_numpy(px_tr[j].reshape(-1, 64, 64).astype(np.float32))[:, None].to(device)
+        k = tr[j]
+        cen = torch.from_numpy(states[k][:, :, :, :2].reshape(-1, states.shape[2], 2)).to(device)
+        pres = torch.from_numpy(np.repeat(masks[k], F_, axis=0)).to(device)
+        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=(str(device) == "cuda")):
+            loss, bce, pos = reader.loss(x, cen, pres)
+        guarded_step(reader.parameters(), opt, loss, 1.0)
+        last = step == cfg.reader_steps - 1
+        if step % 100 == 0 or last:
+            line = {"part": "reader", "step": step, "loss": float(loss.detach()), "bce": bce,
+                    "pos_px2": pos, "lr": lr, "time": time.time()}
+            msg = f"reader   step {step:>5}  loss {float(loss.detach()):.4f}  bce {bce:.4f}  pos {pos ** 0.5:.3f} px"
+            if cfg.eval_every and step and (step % cfg.eval_every == 0 or last):
+                v = pixel_reader_val(reader.eval(), px_va, states, masks, va, c, device)
+                reader.train()
+                line["val_px"] = v
+                msg += f"   val: worst given-frame error, median {v:.3f} px (blob centres {bv:.2f})"
+                if best.offer(reader, v, step):
+                    msg += "  (best)"
+            logf.write(json.dumps(line) + "\n"); logf.flush()
+            print(msg + f"  ({time.time() - t0:.0f}s)")
+    reader.eval()
+    if best.step is not None and best.step != cfg.reader_steps - 1:
+        best.restore(reader)
+        print(f"keeping the reader of step {best.step} (val {best.val:.3f} px)")
+    return pixel_reader_val(reader, px_va, states, masks, va, c, device)
+
+
+def rest(cfg, model, reader, dyn, dyn_steps, train_ds, val_ds, states, masks, c, device, rng,
+         logf, rv, out_dir, log_session, run_t0):
+    from .flow import STATE_SCALE, state_units
 
     # 2. the dynamics
     su = state_units(torch.from_numpy(states)).to(device)
@@ -189,7 +335,7 @@ def main(argv=None) -> int:
     val_idx = np.asarray(val_ds.index)
     best = BestWeights()
     skipped = 0
-    for step in range(cfg.dynamics_steps):
+    for step in range(dyn_steps):
         lr = cfg.dynamics_lr * min(1.0, (step + 1) / 500) * 0.5 * (1 + np.cos(np.pi * step / cfg.dynamics_steps))
         for gp in opt.param_groups:
             gp["lr"] = lr
@@ -219,8 +365,9 @@ def main(argv=None) -> int:
             print(msg + f"  ({time.time() - t0:.0f}s)")
     dyn.eval()
     dm, dp = dynamics_val(dyn, states, masks, val_idx, c - 1, device)
-    best.offer(dyn, dm, cfg.dynamics_steps - 1)
-    if best.step != cfg.dynamics_steps - 1:
+    if dyn_steps:
+        best.offer(dyn, dm, cfg.dynamics_steps - 1)
+    if dyn_steps and best.step != cfg.dynamics_steps - 1:
         if not best.restore(dyn):
             raise SystemExit("the dynamics never reached a finite validation error; nothing saved")
         print(f"keeping the weights of step {best.step} (val {best.val:.2f} px; the last were "
@@ -228,11 +375,14 @@ def main(argv=None) -> int:
         dm, dp = dynamics_val(dyn, states, masks, val_idx, c - 1, device)
     save_parts(out_dir, cfg, reader, dyn, {"flow": cfg.flow, "reader_val_px": rv,
                                            "dynamics_val_px": dm, "dynamics_val_p90_px": dp,
-                                           "dynamics_step": best.step, "skipped_steps": skipped})
-    log_session("session_end", reason="max_steps", last_step=cfg.dynamics_steps - 1,
-                trained_to=cfg.dynamics_steps - 1, elapsed=time.time() - run_t0)
-    print(f"\nreader: worst given-frame error on val, median {rv:.2f} px "
-          f"(the state head on the same frames: ~1.5)")
+                                           "dynamics_step": best.step, "skipped_steps": skipped,
+                                           "reader_kind": cfg.reader_kind,
+                                           "dynamics_from": cfg.dynamics_from})
+    last = (0 if cfg.reader_from else cfg.reader_steps) + dyn_steps - 1
+    log_session("session_end", reason="max_steps", last_step=last, trained_to=last,
+                elapsed=time.time() - run_t0)
+    print(f"\nreader: worst given-frame error on val, median {rv:.3f} px "
+          f"(the hidden-state reader: 0.31; the state head: ~1.5)")
     print(f"dynamics: rolled from the simulator's state at frame {c}, worst centre error over the "
           f"5 frames on val, median {dm:.2f} px, p90 {dp:.2f}")
     print(f"wrote {out_dir / 'rollout.pt'}\n    measure: python -m aksharallm.pictures rollout-check "

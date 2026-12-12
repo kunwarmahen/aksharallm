@@ -16,6 +16,12 @@ the blob centres a plain reader finds. So the two halves are built, and measured
   change of velocity and a correction to its position. One call is one frame; rolled five
   times from the last given frame. Taught by the simulator's states of the training clips;
   it is told nothing of shapes, colours or walls.
+* `PixelReader` (`reader_kind: pixels`, docs/26 § A sharper reader) -- the same detector over
+  the given frames' PIXELS rather than the flow model's states: the states come from the
+  autoencoder's latent, which itself moves a shape's centre by ~0.3 px, so no reader of them can
+  be sharper than that, while blob centres read off the true frames are 0.12 px off (median).
+  A small dilated CNN, one output per pixel, trained on rendered frames against the nominal
+  centres (so it learns each shape's centroid offset itself).
 * `carry_forward` -- reader on the given frames, a straight line fitted through the three
   readings (least squares, as `bounce.from_pixels`), dynamics from the last one.
 
@@ -67,6 +73,16 @@ class RolloutConfig:
     input_noise_vel_px: float | None = None
     #: reuse a trained reader (another run's rollout.pt) and train only the dynamics
     reader_from: str | None = None
+    #: "hidden": `ShapeReader` over the frozen flow model's patch states; "pixels":
+    #: `PixelReader` over the given frames themselves (docs/26 § A sharper reader)
+    reader_kind: str = "hidden"
+    #: the pixel reader's channels and number of dilated residual blocks
+    reader_width: int = 48
+    reader_blocks: int = 6
+    #: clips a step for the pixel reader (every frame of each is a training picture)
+    reader_clips: int = 32
+    #: reuse a trained dynamics (another run's rollout.pt) and train only the reader
+    dynamics_from: str | None = None
     eval_every: int = 1000
     seed: int = 1337
 
@@ -138,6 +154,106 @@ class ShapeReader(nn.Module):
                     break
             out.append(wh[taken].numpy())
         return out
+
+
+PIXEL_DILATIONS = (1, 2, 4, 8, 2, 1, 1, 1)
+
+
+def frame_input(frames: np.ndarray) -> torch.Tensor:
+    """`(..., H, W, 3)` uint8 frames -> `(N, 1, H, W)` float: the foreground mask, the same one
+    the judge reads. Colour is left out on purpose: purple triangles are held out, and a reader
+    that saw colour could learn that purple never comes as a triangle."""
+    from .reader import foreground
+    f = np.asarray(frames)
+    f = f.reshape(-1, *f.shape[-3:])
+    return torch.from_numpy(np.stack([foreground(x) for x in f]).astype(np.float32))[:, None]
+
+
+class PixelReader(nn.Module):
+    """`ShapeReader`'s job done on pixels: for every pixel, a logit (is a shape's centre
+    nearest this pixel?) and the centre's offset from it, in pixels (at most 1.5).
+
+    No downsampling: a stack of dilated 3x3 residual blocks keeps one output per pixel and
+    sees about 2 x 19 px, more than a shape (radius ~5.8 px). The offset is trained at every
+    pixel within 1.5 px of a centre, not only the nearest one, so whichever of them wins the
+    heat map, its offset was taught."""
+
+    kind = "pixels"
+
+    def __init__(self, width: int = 48, blocks: int = 6, size: int = 64):
+        super().__init__()
+        self.width, self.blocks, self.size = width, blocks, size
+        self.stem = nn.Conv2d(1, width, 3, padding=1)
+        dil = [PIXEL_DILATIONS[i % len(PIXEL_DILATIONS)] for i in range(blocks)]
+        self.body = nn.ModuleList(nn.Sequential(
+            nn.GroupNorm(8, width), nn.SiLU(), nn.Conv2d(width, width, 3, padding=d, dilation=d))
+            for d in dil)
+        self.head = nn.Sequential(nn.GroupNorm(8, width), nn.SiLU(), nn.Conv2d(width, 3, 1))
+        r = torch.arange(size, dtype=torch.float32)
+        self.register_buffer("mids", torch.stack(torch.meshgrid(r, r, indexing="ij"), -1)
+                             .reshape(size * size, 2), persistent=False)
+
+    def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """`(N, 1, H, W)` -> logits `(N, H*W)` and centres in pixels `(N, H*W, 2)`."""
+        h = self.stem(x)
+        for blk in self.body:
+            h = h + blk(h)
+        o = self.head(h).float().flatten(2).transpose(1, 2)            # (N, H*W, 3)
+        return o[..., 0], self.mids + torch.tanh(o[..., 1:]) * 1.5
+
+    def targets(self, centres: torch.Tensor, present: torch.Tensor):
+        """`(N, S, 2)` pixels + `(N, S)` -> the pixel nearest each centre `(N, S)` (row-major)
+        and the heat target `(N, H*W)`: one positive per shape."""
+        rc = (centres + 0.5).floor().clamp(0, self.size - 1).long()
+        cell = rc[..., 0] * self.size + rc[..., 1]
+        heat = torch.zeros(cell.shape[0], self.size * self.size, device=centres.device)
+        heat.scatter_add_(1, cell, present.float())
+        return cell, heat.clamp_(max=1.0)
+
+    def loss(self, x: torch.Tensor, centres: torch.Tensor, present: torch.Tensor) -> tuple:
+        """BCE on the heat map + squared error of the centre read at every pixel within 1.5 px
+        of each shape's centre (px^2, averaged over those pixels)."""
+        logits, where = self(x)
+        _, heat = self.targets(centres, present)
+        bce = F.binary_cross_entropy_with_logits(
+            logits, heat, pos_weight=torch.tensor(float(self.size) ** 2 / 30, device=logits.device))
+        # (N, H*W, S): which pixels are near which shape
+        d = (self.mids[None, :, None, :] - centres[:, None, :, :]).norm(dim=-1)
+        near = (d <= 1.5) & present[:, None, :]
+        err = ((where[:, :, None, :] - centres[:, None, :, :]) ** 2).sum(-1)
+        pos = (err * near).sum() / (near.sum() * 2).clamp(min=1)
+        return bce + pos * 10, float(bce.detach()), float(pos.detach())
+
+    @torch.no_grad()
+    def read(self, x: torch.Tensor, counts) -> list[np.ndarray]:
+        """`(N, 1, H, W)` -> per frame, the `count` shapes' centres `(n, 2)` in pixels: the
+        strongest pixels, none within 4 px of one already taken (shapes never come closer than
+        a collision's contact distance, 18.5 px)."""
+        logits, where = self(x)
+        out = []
+        for lg, wh, n in zip(logits.cpu(), where.cpu(), counts):
+            order, taken = torch.argsort(lg, descending=True).tolist(), []
+            for k in order:
+                r, c = divmod(k, self.size)
+                if all(max(abs(r - rr), abs(c - cc)) > 4 for rr, cc in (divmod(j, self.size) for j in taken)):
+                    taken.append(k)
+                if len(taken) == n:
+                    break
+            out.append(wh[taken].numpy())
+        return out
+
+
+def reader_shape(reader) -> dict:
+    if getattr(reader, "kind", "hidden") == "pixels":
+        return {"kind": "pixels", "width": reader.width, "blocks": reader.blocks, "size": reader.size}
+    return {"kind": "hidden", "grid": reader.grid, "cell_px": reader.cell_px,
+            "d_model": reader.net[1].in_features, "hidden": reader.net[1].out_features}
+
+
+def make_reader(rs: dict):
+    if rs.get("kind", "hidden") == "pixels":
+        return PixelReader(rs["width"], rs["blocks"], rs["size"])
+    return ShapeReader(rs["d_model"], rs["grid"], rs["cell_px"], rs["hidden"])
 
 
 # ---- the physics ------------------------------------------------------------------------
@@ -395,9 +511,7 @@ def save_parts(out_dir: Path, cfg: RolloutConfig, reader: ShapeReader, dyn: Dyna
         raise ValueError(f"refusing to save: the {' and '.join(bad)} weights are not finite")
     out_dir.mkdir(parents=True, exist_ok=True)
     torch.save({"config": config_to_dict(cfg), "reader": reader.state_dict(),
-                "reader_shape": {"grid": reader.grid, "cell_px": reader.cell_px,
-                                 "d_model": reader.net[1].in_features,
-                                 "hidden": reader.net[1].out_features},
+                "reader_shape": reader_shape(reader),
                 "dynamics": dyn.state_dict(),
                 "dynamics_hidden": getattr(dyn, "hidden", None) or dyn.edge[0].out_features,
                 "dynamics_kind": "contact" if isinstance(dyn, ContactDynamics) else "pairs",
@@ -411,7 +525,7 @@ def load_parts(path: str | Path, device="cpu") -> tuple[ShapeReader, Dynamics, d
         p = p / "rollout.pt"
     blob = torch.load(p, map_location="cpu", weights_only=False)
     rs = blob["reader_shape"]
-    reader = ShapeReader(rs["d_model"], rs["grid"], rs["cell_px"], rs["hidden"])
+    reader = make_reader(rs)
     reader.load_state_dict(blob["reader"])
     dyn = make_dynamics(blob.get("dynamics_kind", "pairs"), blob["dynamics_hidden"],
                         blob.get("dynamics_substeps", 1))
@@ -446,13 +560,19 @@ def carry_forward(model, coder, reader: ShapeReader, dyn: Dynamics, items: list[
     fc = model.fc
     c, S = fc.context_frames, fc.state_slots
     out = []
+    pixels = getattr(reader, "kind", "hidden") == "pixels"
     for i in range(0, len(items), batch):
         part = items[i:i + batch]
-        hid = given_hidden(model, coder, true_clips[i:i + batch],
-                           [phrase(it["fact"]) for it in part], device, seed=i)
+        if not pixels:
+            hid = given_hidden(model, coder, true_clips[i:i + batch],
+                               [phrase(it["fact"]) for it in part], device, seed=i)
         for j, it in enumerate(part):
             n = it["fact"]["count"]
-            reads = [reader.read(hid[j, t][None], [n])[0] for t in range(c)]
+            if pixels:
+                # the given frames themselves, exactly as the drawing is handed them
+                reads = reader.read(frame_input(true_clips[i + j, :c]).to(device), [n] * c)
+            else:
+                reads = [reader.read(hid[j, t][None], [n])[0] for t in range(c)]
             last, v = fit_line(reads)
             P = [reads[0]]
             for r in reads[1:]:
@@ -645,7 +765,7 @@ def dynamics_breakdown(dyn: Dynamics, items: list[dict], given: int, slots: int,
                       {"ok": {a: c["arms"][a]["ok"] for a in c["arms"]}} for c in clips]}
 
 
-__all__ = ["RolloutConfig", "ShapeReader", "Dynamics", "dynamics_loss", "fit_line", "roll_exact",
+__all__ = ["RolloutConfig", "ShapeReader", "PixelReader", "frame_input", "Dynamics", "dynamics_loss", "fit_line", "roll_exact",
            "roll_learned", "state_from", "carry_forward", "given_hidden", "load_parts",
            "save_parts", "learned_states", "first_event", "breakdown_clip", "dynamics_breakdown",
            "ARMS", "NUDGES", "ContactDynamics", "make_dynamics", "DYNAMICS", "nudged", "STATE_CENTRE", "STATE_SCALE"]
