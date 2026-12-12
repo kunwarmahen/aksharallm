@@ -2418,6 +2418,34 @@ Two things let it fail this way, and both are worth fixing before it runs again:
   `train_rollout.py` saves once, at the end. Every other trainer in the repo keeps a best
   checkpoint; this one did not need to while the free version was stable.
 
+**Fixed 2026-12-11, and run again the night of 12-12** (`logs/queue/contact-1212.sh`, same config,
+same checks; the diverged run is archived as `checkpoints/rollout-collide-contact.20261211-201416`
+and its reports in `logs/pictures/archive/`):
+
+```mermaid
+flowchart LR
+    L["loss"] --> F{"loss and<br/>gradient finite?"}
+    F -- no --> K["skip the step<br/>(counted in the log)"]
+    F -- yes --> S["clip to 1.0, step"]
+    S --> V{"val every<br/>4,000 steps"}
+    V -- "lowest so far" --> B["copy the weights<br/>(BestWeights)"]
+    B --> E["at the end: save the best,<br/>never weights that are not finite"]
+```
+
+* **The exchange is bounded**: `g = G_MAX · tanh(raw / G_MAX)`, `G_MAX` one state unit (8 px/frame)
+  per sub-step, more than a whole collision's exchange (median 7.7 px/frame) in one sub-step, so
+  it limits nothing the physics needs.
+* **The gate cannot become a step**: its width never falls below `W_MIN_PX` = 0.5 px.
+* **`guarded_step`** skips any step whose loss or gradient norm is not finite (an infinite loss can
+  have a finite gradient, so both are checked), and **`BestWeights`** keeps the weights with the
+  lowest validation error; the trainer saves those, and `save_parts` refuses weights that are not
+  finite. These apply to every rollout run, so a pairs run is protected too.
+
+One difference from k10 to keep in mind when reading the result: k10 saved its last weights, and
+this run saves its best by validation (k10's own val moved between 1.71 and 2.28 px over its last
+40,000 steps). Validation clips are not test clips, so the comparison stays fair; it is a small
+advantage, not a leak.
+
 ## Traps to keep
 
 1. **A score that borrows a name it does not earn.** There is no FID here: FID needs a
@@ -2469,7 +2497,7 @@ Two things let it fail this way, and both are worth fixing before it runs again:
 | 22 | [`pictures/video.py`](../aksharallm/pictures/video.py) → `render_clip`, `motion_of`, `judge_clip`, `encode_video_latents` · [`flow.py`](../aksharallm/pictures/flow.py) → `FlowModel.forward` (5-D input, `frame_emb`) | G5: the clip corpus as descriptions and seeds, the judge on every frame plus the centre's motion, every frame to the latent, and the flow model over eight frames in one sequence |
 | 23 | [`pictures/bounce.py`](../aksharallm/pictures/bounce.py) → `trajectory`, `state_of`, `judge`, `baseline` · [`flow.py`](../aksharallm/pictures/flow.py) → `flow_loss`, `sample` (`context_frames`) | G5b: the physics and its one rule about the given frames, the judge against the simulator, the two baselines, and the given frames held clean, fixed and loss-free. G5c: `_collide_path` (sub-steps, the approach test, the impulse), `CONTACT`, `CLEAN`, `held_out`'s colliding triangles, the `walls only` guess, `follows`, and the collide-angle world (`VERTICAL_DEG`, `shape-v`, `collides_vertically`). Several draws: `pool` (the bias/spread identity), `several`, `draws_report` (`DRAW_SEED`) |
 | 24 | [`flow.py`](../aksharallm/pictures/flow.py) → `state_loss`, `FlowModel.state_head`, `flow_loss(state=)`, `sample(states=)`, `noisy_cond`, `FlowModel.cond_tokens`, `read_head`, `align_reads` · [`bounce.py`](../aksharallm/pictures/bounce.py) → `clip_state`, `corpus_states`, `head_verdict` · [`train_flow.py`](../aksharallm/pictures/train_flow.py) → `state_batch`, `evaluate` | the state head: one shape-to-slot assignment per clip and the first n slots, the head's loss on the same forward pass, val kept to the velocity, the head read halfway along the path, and judged like a drawing. The second try: `state_t0` (the rows put at t = 0 in `flow_loss`, the only ones the state loss reads), the read at the sampler's first step, and `evaluate`'s two passes |
-| 25 | [`rollout.py`](../aksharallm/pictures/rollout.py) → `ShapeReader`, `fit_line`, `Dynamics`, `ContactDynamics`, `dynamics_loss`, `carry_forward`, `breakdown_clip` · [`train_rollout.py`](../aksharallm/pictures/train_rollout.py) · [`__main__.py`](../aksharallm/pictures/__main__.py) → `cmd_rollout_check`, `cmd_dynamics_check` · [`bounce.py`](../aksharallm/pictures/bounce.py) → `collide_states` | find, then carry forward: the per-patch reader (a logit and an offset, no two neighbours), the line fit across frames, the pair-message dynamics that starts straight and reports each frame's displacement, and the four-way decomposition; then where the dynamics loses: three rollouts per clip split at its first event, and the simulator restarted from its own velocity (not the frame's displacement) |
+| 25 | [`rollout.py`](../aksharallm/pictures/rollout.py) → `ShapeReader`, `fit_line`, `Dynamics`, `ContactDynamics`, `dynamics_loss`, `guarded_step`, `BestWeights`, `carry_forward`, `breakdown_clip` · [`train_rollout.py`](../aksharallm/pictures/train_rollout.py) · [`__main__.py`](../aksharallm/pictures/__main__.py) → `cmd_rollout_check`, `cmd_dynamics_check` · [`bounce.py`](../aksharallm/pictures/bounce.py) → `collide_states` | find, then carry forward: the per-patch reader (a logit and an offset, no two neighbours), the line fit across frames, the pair-message dynamics that starts straight and reports each frame's displacement, and the four-way decomposition; then where the dynamics loses: three rollouts per clip split at its first event, and the simulator restarted from its own velocity (not the frame's displacement); the trainer skips non-finite steps and saves its best-by-val weights, never NaN ones |
 | 24 | [`portal/pictures.py`](../aksharallm/portal/pictures.py) · [`static/js/pictures.js`](../aksharallm/portal/static/js/pictures.js) | the Pictures tab: reports with the gallery inlined (paths re-checked to sit inside `logs/pictures/`), compare, inline Draw, jobs through `portal/jobs.py` |
 
 Tests: `tests/test_pictures.py`. They cover the reader on every count × colour × shape, the

@@ -5,7 +5,7 @@ import pytest
 import torch
 
 from aksharallm.pictures import rollout as R
-from aksharallm.pictures.flow import state_pixels, state_units
+from aksharallm.pictures.flow import STATE_SCALE, state_pixels, state_units
 
 
 def test_the_reader_targets_mark_each_shapes_patch_and_an_absent_slot_marks_nothing():
@@ -341,3 +341,73 @@ def test_the_contact_run_is_k10_with_one_key_changed():
     for d in (a, b):
         d.pop("name"), d.pop("out_dir")
     assert {k for k in a if a[k] != b[k]} == {"dynamics_kind"} and b["dynamics_kind"] == "contact"
+
+
+# ---- the bounds and guards added after the first contact run diverged (docs/26) ---------------
+
+def test_the_contact_exchange_is_bounded_however_large_the_network_says():
+    dyn = _random_contact()
+    with torch.no_grad():
+        dyn.pair[-1].bias.fill_(1e6)                                # a network gone wild
+    s = _px([[30, 24, 1.0, 3.0], [34, 40, -0.5, -2.0]])
+    dv = dyn(s, torch.tensor([[True, True]]))[0, :, 2:] - s[0, :, 2:]
+    assert torch.isfinite(dv).all()
+    assert dv.norm(dim=-1).max() <= R.ContactDynamics.G_MAX + 1e-5
+
+
+def test_the_contact_gate_cannot_narrow_into_a_step():
+    dyn = R.ContactDynamics(16)
+    with torch.no_grad():
+        dyn.log_w.fill_(-50.0)                                      # width e^-50 if unbounded
+    w = R.ContactDynamics.W_MIN_PX / STATE_SCALE
+    out = dyn.gate(dyn.r0.detach() + torch.tensor([0.5 * w]))
+    assert 0.2 < float(out) < 0.5                                   # sigmoid(-0.5) = 0.38, not 0
+
+
+def _quad():
+    lin = torch.nn.Linear(2, 1)
+    return lin, torch.optim.SGD(lin.parameters(), lr=0.1)
+
+
+def test_a_non_finite_loss_or_gradient_changes_no_weight():
+    lin, opt = _quad()
+    before = [p.detach().clone() for p in lin.parameters()]
+    assert not R.guarded_step(lin.parameters(), opt, lin(torch.ones(1, 2)).sum() * float("nan"))
+    inf = lin(torch.ones(1, 2)).sum() + float("inf")                 # infinite loss, finite gradient
+    assert not R.guarded_step(lin.parameters(), opt, inf)
+    w = lin.weight
+    bad = torch.sqrt((w - w.detach()).abs().sum())                  # finite loss, NaN gradient
+    assert torch.isfinite(bad) and not R.guarded_step(lin.parameters(), opt, bad)
+    assert all(torch.equal(a, b) for a, b in zip(before, lin.parameters()))
+    assert R.guarded_step(lin.parameters(), opt, lin(torch.ones(1, 2)).sum())
+    assert not all(torch.equal(a, b) for a, b in zip(before, lin.parameters()))
+
+
+def test_the_best_weights_are_the_lowest_finite_validation_and_come_back():
+    lin, _ = _quad()
+    best = R.BestWeights()
+    with torch.no_grad():
+        lin.weight.fill_(1.0)
+    assert best.offer(lin, 2.0, 100)
+    with torch.no_grad():
+        lin.weight.fill_(2.0)
+    assert best.offer(lin, 1.5, 200)
+    with torch.no_grad():
+        lin.weight.fill_(3.0)
+    assert not best.offer(lin, 1.8, 300)                            # worse
+    assert not best.offer(lin, float("nan"), 400)                   # not a number
+    with torch.no_grad():
+        lin.weight.fill_(float("nan"))
+    assert not best.offer(lin, 0.1, 500)                            # better, but NaN weights
+    assert best.restore(lin) and best.step == 200 and torch.all(lin.weight == 2.0)
+
+
+def test_weights_that_are_not_finite_are_never_saved(tmp_path):
+    dyn = _random_contact()
+    with torch.no_grad():
+        dyn.pair[-1].bias.fill_(float("nan"))
+    reader = R.ShapeReader(d_model=8, grid=8, cell_px=8.0, hidden=16)
+    with pytest.raises(ValueError, match="not finite"):
+        R.save_parts(tmp_path, R.RolloutConfig(dynamics_kind="contact", dynamics_hidden=16),
+                     reader, dyn, {"flow": "x"})
+    assert not (tmp_path / "rollout.pt").exists()

@@ -20,8 +20,8 @@ import numpy as np
 import torch
 
 from ..config import load_into
-from .rollout import (RolloutConfig, RolloutRunConfig, ShapeReader, dynamics_loss, make_dynamics,
-                      save_parts)
+from .rollout import (BestWeights, RolloutConfig, RolloutRunConfig, ShapeReader, dynamics_loss,
+                      guarded_step, make_dynamics, save_parts)
 
 
 def load_rollout_config(path, overrides=None) -> RolloutConfig:
@@ -187,6 +187,8 @@ def main(argv=None) -> int:
     noise_vel = None if cfg.input_noise_vel_px is None else cfg.input_noise_vel_px / STATE_SCALE
     t0 = time.time()
     val_idx = np.asarray(val_ds.index)
+    best = BestWeights()
+    skipped = 0
     for step in range(cfg.dynamics_steps):
         lr = cfg.dynamics_lr * min(1.0, (step + 1) / 500) * 0.5 * (1 + np.cos(np.pi * step / cfg.dynamics_steps))
         for gp in opt.param_groups:
@@ -195,27 +197,38 @@ def main(argv=None) -> int:
         # mostly from the last given frame, as it is used; sometimes earlier, for more examples
         start = c - 1 if rng.random() < 0.7 else int(rng.integers(0, su.shape[1] - 2))
         loss = dynamics_loss(dyn, su[idx], mk[idx], start, noise, gen, noise_vel)
-        opt.zero_grad(set_to_none=True)
-        loss.backward()
-        torch.nn.utils.clip_grad_norm_(dyn.parameters(), 1.0)
-        opt.step()
+        if not guarded_step(dyn.parameters(), opt, loss, 1.0):
+            skipped += 1
         if step % 500 == 0 or step == cfg.dynamics_steps - 1:
             sps = (time.time() - t0) / step if step else None
             line = {"part": "dynamics", "step": step, "loss": float(loss.detach()), "lr": lr,
                     "time": time.time(), "elapsed": time.time() - t0, "s_per_step": sps,
-                    "eta_s": None if sps is None else (cfg.dynamics_steps - 1 - step) * sps}
+                    "eta_s": None if sps is None else (cfg.dynamics_steps - 1 - step) * sps,
+                    "skipped": skipped}
             msg = f"dynamics step {step:>5}  loss {float(loss.detach()):.6f}"
+            if skipped:
+                msg += f"  ({skipped} non-finite steps skipped)"
             if cfg.eval_every and step and (step % (cfg.eval_every * 4) == 0 or step == cfg.dynamics_steps - 1):
                 med, p90 = dynamics_val(dyn.eval(), states, masks, val_idx, c - 1, device)
                 dyn.train()
                 line.update(val_px=med, val_p90_px=p90)
                 msg += f"   val: worst centre error over 5 frames, median {med:.2f} px, p90 {p90:.2f}"
+                if best.offer(dyn, med, step):
+                    msg += "  (best)"
             logf.write(json.dumps(line) + "\n"); logf.flush()
             print(msg + f"  ({time.time() - t0:.0f}s)")
     dyn.eval()
     dm, dp = dynamics_val(dyn, states, masks, val_idx, c - 1, device)
+    best.offer(dyn, dm, cfg.dynamics_steps - 1)
+    if best.step != cfg.dynamics_steps - 1:
+        if not best.restore(dyn):
+            raise SystemExit("the dynamics never reached a finite validation error; nothing saved")
+        print(f"keeping the weights of step {best.step} (val {best.val:.2f} px; the last were "
+              f"{dm:.2f})")
+        dm, dp = dynamics_val(dyn, states, masks, val_idx, c - 1, device)
     save_parts(out_dir, cfg, reader, dyn, {"flow": cfg.flow, "reader_val_px": rv,
-                                           "dynamics_val_px": dm, "dynamics_val_p90_px": dp})
+                                           "dynamics_val_px": dm, "dynamics_val_p90_px": dp,
+                                           "dynamics_step": best.step, "skipped_steps": skipped})
     log_session("session_end", reason="max_steps", last_step=cfg.dynamics_steps - 1,
                 trained_to=cfg.dynamics_steps - 1, elapsed=time.time() - run_t0)
     print(f"\nreader: worst given-frame error on val, median {rv:.2f} px "

@@ -209,7 +209,16 @@ class ContactDynamics(Dynamics):
     * both learned outputs start at zero, so an untrained one moves straight, as `Dynamics`.
 
     The simulator's own rule is `g = (v_i - v_j) . u` inside 18.5 px while approaching; nothing
-    here is told that."""
+    here is told that.
+
+    Two bounds, added after the first run diverged at step ~13,500 (docs/26): `g` is squashed
+    to at most `G_MAX` per sub-step (`G_MAX * tanh(raw / G_MAX)`; one state unit = 8 px/frame,
+    more than a whole collision's exchange in one sub-step, so it limits nothing real), and the
+    gate's width never falls below `W_MIN_PX`, so the gate cannot become a step whose gradient
+    with respect to distance is unbounded."""
+
+    G_MAX = 1.0                     # state units of velocity per sub-step (8 px/frame)
+    W_MIN_PX = 0.5
 
     def __init__(self, hidden: int = 256, substeps: int = 1):
         nn.Module.__init__(self)
@@ -226,7 +235,8 @@ class ContactDynamics(Dynamics):
         self.log_w = nn.Parameter(torch.tensor(float(np.log(2.0 / STATE_SCALE))))
 
     def gate(self, dist: torch.Tensor) -> torch.Tensor:
-        return torch.sigmoid((self.r0 - dist) / self.log_w.exp())
+        w = self.log_w.exp().clamp(min=self.W_MIN_PX / STATE_SCALE)
+        return torch.sigmoid((self.r0 - dist) / w)
 
     def impulse(self, p: torch.Tensor, v: torch.Tensor, present: torch.Tensor) -> torch.Tensor:
         """`(B, S, 2)`: each shape's change of velocity from its partners this sub-step."""
@@ -236,7 +246,8 @@ class ContactDynamics(Dynamics):
         u = d / dist
         rel = v[:, :, None] - v[:, None, :]
         a = (rel * u).sum(-1, keepdim=True)                                 # symmetric in (i, j)
-        g = self.pair(torch.cat([dist, a, rel.norm(dim=-1, keepdim=True)], -1)) * self.gate(dist)
+        raw = self.pair(torch.cat([dist, a, rel.norm(dim=-1, keepdim=True)], -1))
+        g = self.G_MAX * torch.tanh(raw / self.G_MAX) * self.gate(dist)
         pair = present[:, :, None] & present[:, None, :] & ~torch.eye(S, dtype=torch.bool,
                                                                        device=p.device)[None]
         return -(g * u * pair[..., None].float()).sum(2)
@@ -334,8 +345,54 @@ def state_from(given: np.ndarray, rolled: np.ndarray, slots: int, frames: int) -
 
 # ---- loading ------------------------------------------------------------------------------
 
+def all_finite(module: nn.Module) -> bool:
+    return all(bool(torch.isfinite(t).all()) for t in module.state_dict().values()
+               if t.is_floating_point())
+
+
+def guarded_step(params, opt, loss: torch.Tensor, max_norm: float = 1.0) -> bool:
+    """One optimiser step, or none (False) when the loss or the gradient is not finite.
+    Clipping limits a step's size; it does nothing for a NaN, which would otherwise reach
+    every weight in one step (the first contact run trained on NaN for 46,000 steps)."""
+    params = list(params)
+    opt.zero_grad(set_to_none=True)
+    if not bool(torch.isfinite(loss)):
+        return False
+    loss.backward()
+    norm = torch.nn.utils.clip_grad_norm_(params, max_norm)
+    if not bool(torch.isfinite(norm)):
+        opt.zero_grad(set_to_none=True)
+        return False
+    opt.step()
+    return True
+
+
+class BestWeights:
+    """The weights with the lowest validation error seen so far (a copy on the CPU). A run that
+    later diverges, or just drifts, still saves its best."""
+
+    def __init__(self):
+        self.val, self.step, self.state = float("inf"), None, None
+
+    def offer(self, module: nn.Module, val: float, step: int) -> bool:
+        if not (np.isfinite(val) and val < self.val and all_finite(module)):
+            return False
+        self.val, self.step = float(val), step
+        self.state = {k: t.detach().to("cpu", copy=True) for k, t in module.state_dict().items()}
+        return True
+
+    def restore(self, module: nn.Module) -> bool:
+        if self.state is None:
+            return False
+        module.load_state_dict(self.state)
+        return True
+
+
 def save_parts(out_dir: Path, cfg: RolloutConfig, reader: ShapeReader, dyn: Dynamics, extra: dict):
     from ..config import config_to_dict
+    bad = [n for n, m in (("reader", reader), ("dynamics", dyn)) if not all_finite(m)]
+    if bad:
+        raise ValueError(f"refusing to save: the {' and '.join(bad)} weights are not finite")
     out_dir.mkdir(parents=True, exist_ok=True)
     torch.save({"config": config_to_dict(cfg), "reader": reader.state_dict(),
                 "reader_shape": {"grid": reader.grid, "cell_px": reader.cell_px,
