@@ -2340,7 +2340,9 @@ That reading explains both halves of the gap:
 
 * **The learned approach costs 30 points.** It arrives 0.36 px off at the frame before contact
   (median; 90th percentile 0.79), against 0.18 px on wall-only clips over the same frames. The
-  shapes start to feel each other before they touch: the pair messages bend straight flight. A
+  shapes start to feel each other before they touch: the pair messages bend straight flight.
+  (Disproved by the contact rerun, below: with pairs unable to act before contact the approach
+  error grew to 0.41 px, and near walls too. It is in how one shape is carried, not the pairs.) A
   third of a pixel is exactly where the nudged simulator falls to ~70%, which is what "learned,
   then exact" scores.
 * **The collision costs 42 points, and it is precision, not timing.** From the exact state one
@@ -2354,7 +2356,7 @@ That reading explains both halves of the gap:
   is why reader + exact stops at 64%. Even perfect dynamics cannot get past roughly that from
   this reader.
 
-### A dynamics that waits for contact (built 2026-12-10, run the night of 12-11: it diverged)
+### A dynamics that waits for contact (built 2026-12-10; diverged 12-11; rerun 12-12: stable, ties k10)
 
 Both of the dynamics' losses come from what its pair messages are free to do: act before the
 shapes touch, and push across the line of centres. `dynamics_kind: contact`
@@ -2445,6 +2447,55 @@ One difference from k10 to keep in mind when reading the result: k10 saved its l
 this run saves its best by validation (k10's own val moved between 1.71 and 2.28 px over its last
 40,000 steps). Validation clips are not test clips, so the comparison stays fair; it is a small
 advantage, not a leak.
+
+**What happened the second time (night of 2026-12-12): it trained cleanly and tied k10. The
+structure bought nothing.** 60,000 steps in 2 h 42 min (0.16 s a step against k10's 0.24), **no
+step skipped**, and the best validation was the last one (step 59,999, median 1.28 px, p90 4.05),
+so the safeguards never had to act. k10 ended at 1.21 / 3.61, so even on validation it is
+slightly behind.
+
+| colliding clips, within 2 px in every predicted frame | k10 (free pair messages) | contact |
+|---|---|---|
+| true start + learned dynamics (`rollout-check`) | 55.9% | 55.8% |
+| the same, nominal centres (`dynamics-check`) | 57.2% | 56.3% |
+| learned to the collision, exact after it | 69.7% | 68.7% |
+| exact to the collision, learned after it | 58.1% | 56.7% |
+| reader start + learned dynamics | 39.1% | 36.0% (p 0.17) |
+| drawn by cond-sharp from those numbers | 36.0% | 32.2% (p 0.07) |
+| drawn, all seen clips | 53.4% | 49.0% (p 0.003) |
+
+| at the first collision | k10 | contact |
+|---|---|---|
+| approach, px off one frame before | 0.36 | 0.41 |
+| outgoing velocity error along the line of centres, px/frame | 0.32 | 0.39 |
+| across it, px/frame | 0.18 | 0.15 |
+| turns in the event's frame | 92% | 89% |
+
+| at the first wall bounce | k10 | contact |
+|---|---|---|
+| approach, px off one frame before | 0.18 | 0.30 |
+| outgoing velocity error along the wall's axis, px/frame | 0.29 | 0.45 (loses speed: signed -0.36) |
+| wall-only clips, learned, within 2 px | 96.6% | 94.8% |
+
+Read together:
+
+* **The prior did its one guaranteed job.** Nothing acts across the line of centres except
+  through the shapes' own motion, and that error fell (0.18 to 0.15 px/frame). It was the
+  smallest of the three errors, so it moved nothing that the table measures.
+* **The approach error did not come from pair messages acting at a distance.** With pairs unable
+  to act outside the gate it is *larger* (0.41 px), and it grew near walls too (0.18 to 0.30),
+  where no pair is involved. So the quarter pixel lost before contact is in how a single shape
+  is carried forward and bounced, not in the pair term. The wall term, which here sees only the
+  shape itself, is worse than k10's free one and loses speed at every bounce.
+* **The exchange is not more exact for being one scalar.** Along the normal it is 0.39 px/frame
+  against 0.32. Telling the network the shape of the rule did not tell it the size of the rule
+  any more precisely.
+
+So the dynamics is not limited by what its pair messages are free to do. Both versions sit at
+the same place, about 56% of colliding clips from a true start, because the exact simulator
+itself only manages 82% when nudged a quarter pixel before contact: what is left is precision,
+and a network fitted by mean-squared error over mostly-easy frames reaches about a third of a
+pixel and stops. k10 stays the dynamics to use; `rollout-collide-contact` is kept for the record.
 
 ## Traps to keep
 

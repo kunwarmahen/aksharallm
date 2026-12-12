@@ -88,7 +88,9 @@ are hard: a collision turns a quarter-pixel error into a missed clip (the exact 
 nudged 0.25 px before contact, keeps 82%), and both the reader (0.31 px) and the learned
 approach (0.36 px) are at that scale. A dynamics allowed to act only at contact
 (`dynamics_kind: contact`) was level with k10 until it diverged at step ~13,500 on its first
-run (2026-12-11); nothing about contact can be read from it yet. It is now bounded, and the
-trainer skips non-finite steps and keeps its best weights, for a second run. The reader stays
+run (2026-12-11). Bounded, and with the trainer skipping non-finite steps and keeping its
+best weights, the second run (12-12) trained cleanly and tied k10 (55.8% of colliding clips
+from the true state against 55.9%); its approach error was larger, near walls too, so telling
+the network the shape of the rule did not make its numbers more precise. The reader stays
 tied to the model it was trained beside; `bounce-report --state-from rollout` makes the
 numbers there and hands them to whichever model draws.
