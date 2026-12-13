@@ -20,7 +20,7 @@ circles" and writes those integers. The rest of the chapter goes the way real im
 | G4c, larger | the same recipe at 128×128, same compression and token count | autoencoder top 5 31% (was 26%); drawings sharper but top 5 at g1 18% vs 22% (p 0.025) | [Larger photos](#larger-photos-built-2026-11-24) |
 | G5 | eight frames at once: shapes that move as the caption says | every frame right and moved the right way: 86% seen, 87% on circles moving up (never trained), motion 98–100%; a 39M model 95% / 97.5% | [G5](#g5-moving-pictures-2026-11-25) |
 | G5b | bouncing shapes: the next frames predicted from the first, against the simulator | two given frames: bounces learned but speed misread, 20% of seen clips within 2 px in every frame; three given 74%; **four given 97%** | [G5b](#g5b-bouncing-shapes-2026-11-27) |
-| G5c | collisions: the shapes also bounce off each other, elastically (the exact physics from the pixels: 75% of colliding clips) | learned which way shapes turn (94% of after-collision frames, vs 3% for the bounce-only model) but not exactly: 3.3% of colliding clips within 2 px (walls-only 4.0%), **6.9% at twice the steps**; colliding triangles, never trained, follow in 44–50%; a held-out collision **angle** follows in 91% (the rule transfers); 2× size and 4× data no better than 2× steps. Then the problem was posed as numbers: a state head (10.1%), drawn from its numbers (12.1%), and **find, then carry forward** (a per-patch reader + learned dynamics): **36.0%** of colliding clips drawn within 2 px from k10's numbers (the numbers 39.1%; from true numbers it draws 100%). A contact-only dynamics ties k10; a reader of the given frames' pixels is queued (12-13) | [G5c](#g5c-collisions-2026-12-01) |
+| G5c | collisions: the shapes also bounce off each other, elastically (the exact physics from the pixels: 75% of colliding clips) | learned which way shapes turn (94% of after-collision frames, vs 3% for the bounce-only model) but not exactly: 3.3% of colliding clips within 2 px (walls-only 4.0%), **6.9% at twice the steps**; colliding triangles, never trained, follow in 44–50%; a held-out collision **angle** follows in 91% (the rule transfers); 2× size and 4× data no better than 2× steps. Then the problem was posed as numbers: a state head (10.1%), drawn from its numbers (12.1%), and **find, then carry forward** (a per-patch reader + learned dynamics): **36.0%** of colliding clips drawn within 2 px from k10's numbers (the numbers 39.1%; from true numbers it draws 100%). A contact-only dynamics ties k10; a reader of the given frames' pixels lifts it to **45.3%** (numbers 47.2%; exact physics from its reading 77.7%, past simulator-from-pixels' 74.8%), so the learned dynamics is now the biggest loss | [G5c](#g5c-collisions-2026-12-01) |
 
 Lessons 29–42 break one piece each: the judge, guidance, the velocity, the latent's scale, a
 held-out phrasing, the contrastive targets, the side the padding goes on, the sign of the
@@ -2500,7 +2500,7 @@ and a network fitted by mean-squared error over mostly-easy frames reaches about
 pixel and stops. k10 stays the dynamics to use; `rollout-collide-contact` is kept for the record.
 
 
-### A sharper reader (built 2026-12-12, queued for the night of 12-13)
+### A sharper reader (built 2026-12-12, run the night of 12-13)
 
 After the contact rerun, the biggest loss left is the reader's: started from its numbers, the
 *exact* simulator keeps only 64% of colliding clips, against 100% from the true state. Its error,
@@ -2567,6 +2567,52 @@ clips from 64% toward the 75% of simulator-from-pixels and past it, reader+learn
 39.1%, and the drawing from its numbers above 36.0%. It runs in the night window
 (`logs/queue/sharp-1213.sh`: train, `rollout-check`, `flow-collide-shapes-cond-sharp` drawn from
 its numbers, paired against the same drawing and numbers from k10).
+
+#### Measured (night of 2026-12-13)
+
+Training took 9.5 minutes on the card (6,000 steps). On validation the reader's worst given-frame
+error went 0.241 → **0.235 px** by step 4,000 and stayed there (the kept weights). That is level
+with the blob-centre bar of 0.24 on the same frames, not under it: a CNN taught the nominal
+centre does as well as reading the blob and subtracting each shape's average offset, and no
+better. A 1,200-step CPU check the evening before had already reached 0.236. On the 1,140 test
+clips its median given-frame error is 0.23 px (0.18 on colliding clips), against the hidden-state
+reader's 0.30.
+
+`rollout-check`, the same clips as every earlier row. The truth columns came out **bit-identical
+to k10's** per clip, as they must with the same dynamics, so every difference below is the reader's:
+
+| within 2 px in every judged frame | k10 (hidden-state reader) | sharp (pixel reader) |
+|---|---|---|
+| colliding, reader + exact simulator | 64.0% | **77.7%** |
+| colliding, true start + learned dynamics | 55.9% | 55.9% (identical) |
+| colliding, reader + learned dynamics | 39.1% | **47.2%** |
+| seen, reader + exact | 74.8% | 85.7% |
+| seen, reader + learned | 57.1% | 65.2% |
+| triangles colliding (held out), reader + exact | 45.0% | 69.2% |
+| triangles colliding, reader + learned | 31.7% | 40.8% |
+
+Paired over all 1,140 clips: reader + exact 190–37 (p 6e-26), reader + learned 144–43 (p 6e-14).
+Reader + exact now beats the simulator-from-pixels baseline (77.7% against 74.8%), because the
+reader is taught each shape's own centroid where the baseline subtracts one average offset.
+
+Drawn by `flow-collide-shapes-cond-sharp` from these numbers, paired against the same drawing
+from k10's:
+
+| within 2 px, drawn | from k10's numbers | from the pixel reader's | paired |
+|---|---|---|---|
+| seen | 53.4% | **63.4%** | 123–33, p 2e-13 |
+| colliding | 36.0% | **45.3%** | 80–29, p 1e-6 |
+| purple triangles (held out) | 42.5% | 57.5% | 26–8, p 0.003 |
+| triangles colliding (held out) | 25.8% | 38.3% | 22–7, p 0.008 |
+
+The drawing keeps 96% of its numbers (45.3% against 47.2% on colliding clips) and follows the
+collision in 99.7% of the frames where it matters. Gallery:
+`logs/pictures/bounce-flow-collide-shapes-cond-sharp-step29999-g1-rollout-rollout-collide-sharp/`.
+
+**Where the loss is now.** From the pixel reader's start, the exact simulator keeps 77.7% of
+colliding clips and the learned dynamics 47.2%: **the dynamics costs 30 points, the reader 22**.
+The reader is close to what one reading of three frames allows (the nudged simulator: 82% at a
+0.25 px error before contact); the dynamics, at 55.9% even from the true state, is the lever.
 
 ## Traps to keep
 

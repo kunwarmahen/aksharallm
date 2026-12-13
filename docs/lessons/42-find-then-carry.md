@@ -94,6 +94,9 @@ from the true state against 55.9%); its approach error was larger, near walls to
 the network the shape of the rule did not make its numbers more precise. The reader's 0.31 px
 is not its own either: it reads states made from the autoencoder's latent, which alone moves a
 centre ~0.3 px, so `reader_kind: pixels` reads the given frames themselves (blob centres there
-are 0.12 px off) with a small CNN, keeping k10's dynamics. The reader stays
+are 0.12 px off) with a small CNN, keeping k10's dynamics. It worked (night of 2026-12-13):
+from its numbers the exact simulator keeps 77.7% of colliding clips (64.0% before), the learned
+ones 47.2% (39.1%), and the drawing 45.3% (36.0%), so the dynamics is now the larger loss. The
+hidden-state reader stays
 tied to the model it was trained beside; `bounce-report --state-from rollout` makes the
 numbers there and hands them to whichever model draws.

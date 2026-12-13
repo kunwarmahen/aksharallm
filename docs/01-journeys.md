@@ -972,7 +972,10 @@ given frames' pixels are 0.12 px off. `python -m aksharallm.pictures.train_rollo
 configs/rollout-collide-sharp.yaml` trains a reader of the pixels (`reader_kind: pixels`) and
 borrows k10's dynamics unchanged; score it with `rollout-check rollout-collide-sharp` beside k10
 (Pictures tab → *Find, then carry forward*: pick the run, and the table says which reader made it;
-doc 26 § A sharper reader).
+doc 26 § A sharper reader). Run the night of 2026-12-13: the exact simulator from its reading
+keeps **77.7%** of colliding clips (64.0% from the old reader, 74.8% for simulator-from-pixels),
+the learned numbers 47.2% (39.1%), and drawn from them **45.3%** (36.0%, paired 80–29). The
+dynamics is now the larger loss: 55.9% even from the true state.
 
 **How you know G2 worked:** first run, 56 minutes on the card: 99% of seen captions and 100% of
 the never-seen purple triangles drawn right, against 89% / 70% for the best G1, no copies.
