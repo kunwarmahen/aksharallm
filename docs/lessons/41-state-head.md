@@ -91,3 +91,5 @@ And the 66.4% from true numbers was the training noise's doing: retrained with 0
 on its tokens instead of 1.5 (`flow-collide-shapes-cond-sharp`), the same drawing draws 100% of
 colliding clips within 2 px from true numbers, and from the learned numbers 36.0% against
 their own 39.1% (cond: 22.5%). Noise on an input teaches a model how far to trust it.
+[Lesson 42](docs/lessons/42-find-then-carry.md) carries the story on: a reader of the given frames' pixels
+lifts the drawing to 45.3%, and the learned dynamics is what is left to fix.
