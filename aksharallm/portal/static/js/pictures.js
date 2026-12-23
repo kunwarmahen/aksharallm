@@ -419,6 +419,11 @@ function loadRollouts(res) {
   renderRolloutCheck(res);
 }
 
+// a run whose training error counted more around collisions says so in its caption
+function lossNote(r) {
+  return r.contact_weight ? `, trained with collisions counted ${1 + r.contact_weight}x` : '';
+}
+
 // the rollout-check of the run picked above (else the latest), saying which reader made it
 function renderRolloutCheck(res) {
   const checks = res.rollout_checks || [];
@@ -433,7 +438,7 @@ function renderRolloutCheck(res) {
     .filter((k) => Object.values(chk.rows).some((r) => r[k] !== undefined));
   const reader = chk.reader === 'pixels' ? "the reader reads the given frames' pixels"
     : "the reader reads the flow model's patch states";
-  $('#pc-rollout-table').innerHTML = `<caption>${escHtml(chk.run)} (${reader}): within 2 px in every predicted frame, numbers only</caption>`
+  $('#pc-rollout-table').innerHTML = `<caption>${escHtml(chk.run)} (${reader}${lossNote(chk)}): within 2 px in every predicted frame, numbers only</caption>`
     + '<tr><th></th><th>n</th><th>given px</th>' + cols.map((k) => `<th>${escHtml(k)}</th>`).join('') + '</tr>'
     + Object.entries(chk.rows).map(([g, r]) => `<tr><td>${escHtml(g)}</td><td>${fmt.int(r.n)}</td>`
       + `<td>${r.given_px_median.toFixed(2)}</td>` + cols.map((k) => `<td>${pct(r[k])}</td>`).join('') + '</tr>').join('');
@@ -452,7 +457,7 @@ function loadDynamics(res) {
   const arms = ['learned', 'learned, then exact', 'exact, then learned'];
   const nudges = Object.keys(d.rows.colliding || {}).filter((k) => k.startsWith('exact, nudged'));
   const cols = arms.concat(nudges);
-  $('#pc-dynamics-table').innerHTML = `<caption>${escHtml(d.run)} (${d.kind === 'contact' ? 'waits for contact' : 'free pair messages'}, ${d.substeps} sub-steps a frame): `
+  $('#pc-dynamics-table').innerHTML = `<caption>${escHtml(d.run)} (${d.kind === 'contact' ? 'waits for contact' : 'free pair messages'}, ${d.substeps} sub-steps a frame${lossNote(d)}): `
     + `from the true state, within ${d.tol} px in every predicted frame</caption>`
     + '<tr><th></th><th>n</th>' + cols.map((k) => `<th>${escHtml(k)}</th>`).join('') + '</tr>'
     + Object.entries(d.rows).map(([kind, r]) => `<tr><td>${escHtml(kind)}</td><td>${fmt.int(r.n)}</td>`

@@ -975,7 +975,10 @@ borrows k10's dynamics unchanged; score it with `rollout-check rollout-collide-s
 doc 26 § A sharper reader). Run the night of 2026-12-13: the exact simulator from its reading
 keeps **77.7%** of colliding clips (64.0% from the old reader, 74.8% for simulator-from-pixels),
 the learned numbers 47.2% (39.1%), and drawn from them **45.3%** (36.0%, paired 80–29). The
-dynamics is now the larger loss: 55.9% even from the true state.
+dynamics is now the larger loss: 55.9% even from the true state. `configs/rollout-collide-contactw.yaml`
+goes after it: k10's recipe with the frames around each collision counting four times in the
+training loss (`contact_weight: 3.0`; about 4 hours on the card, queued for the night of
+2026-12-23; doc 26 § Weighting the loss toward collisions).
 
 **How you know G2 worked:** first run, 56 minutes on the card: 99% of seen captions and 100% of
 the never-seen purple triangles drawn right, against 89% / 70% for the best G1, no copies.

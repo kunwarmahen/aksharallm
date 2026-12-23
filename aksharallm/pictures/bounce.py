@@ -577,6 +577,40 @@ def corpus_states(latents: str | Path, corpus: str | Path | None = None,
     return st, mk
 
 
+def contact_frames(events, slots: int = MAX_COUNT, frames: int = FRAMES) -> np.ndarray:
+    """`(frames, slots)` bool: the frames around each shape's collisions with another shape --
+    the frame before (the approach), the frame of it (the motion into frame t bounced) and the
+    frame after (its displacement still shows the turn). Wall bounces are not marked: the
+    dynamics already carries those to ~0.2 px, and collisions are where a quarter pixel decides
+    the clip (docs/26 § Where the dynamics loses)."""
+    out = np.zeros((frames, slots), dtype=bool)
+    for t, i, w in events:
+        if w.startswith("shape") and i < slots:
+            out[max(t - 1, 0):min(t + 2, frames), i] = True
+    return out
+
+
+def corpus_contacts(latents: str | Path, corpus: str | Path | None = None,
+                    progress=print) -> np.ndarray:
+    """Every clip's `contact_frames`, `(N, FRAMES, S)`, cached as `<latents>/contact.npy`
+    (simulated once, about a minute for 48k clips)."""
+    import json
+    d = Path(latents)
+    f = d / "contact.npy"
+    corpus = corpus or json.loads((d / "meta.json").read_text())["corpus"]
+    man = VideoManifest.load(Path(corpus) / "manifest.json")
+    if f.is_file():
+        c = np.load(f)
+        if len(c) == man.n_images:
+            return c
+    t0 = time.time()
+    c = np.stack([contact_frames(path_of(fa, se)[1]) for fa, se in zip(man.facts, man.seeds)])
+    np.save(f, c)
+    if progress:
+        progress(f"marked the collisions of {len(c):,} clips in {time.time() - t0:.0f}s -> {f}")
+    return c
+
+
 def head_verdict(state: np.ndarray, true_clip: np.ndarray, item: dict, start: int) -> tuple[bool, float | None]:
     """The head's reading of one clip (`(FRAMES, S, 4)` pixels) judged exactly as a drawing
     is: its first `count` slots, moved by the shape's centroid offset (a triangle's blob centre

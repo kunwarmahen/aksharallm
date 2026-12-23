@@ -1,0 +1,21 @@
+# G5c, weighting the dynamics loss toward collisions (docs/26 § Weighting the loss toward
+# collisions). With the pixel reader, the exact simulator keeps 77.7% of colliding clips and
+# k10's learned dynamics 47.2%: the dynamics is now the biggest loss, and dynamics-check says a
+# quarter-pixel error before contact decides a clip. This is k10's dynamics recipe exactly, with
+# the frames around each collision between two shapes (the frame before, of and after it; 37% of
+# the predicted entries) weighing 4x in the loss. It borrows rollout-collide-sharp's pixel
+# reader unchanged, so rollout-check against rollout-collide-sharp changes the dynamics' loss
+# and nothing else.
+rollout:
+  name: rollout-collide-contactw
+  flow: checkpoints/flow-collide-shapes-cond/ckpt_best.pt
+  latents: data/pictures/latents-ae-shapes-collide48k
+  out_dir: checkpoints/rollout-collide-contactw
+  reader_from: checkpoints/rollout-collide-sharp/rollout.pt
+  reader_kind: pixels
+  dynamics_substeps: 10
+  dynamics_steps: 60000
+  dynamics_batch: 2048
+  input_noise_px: 0.3
+  input_noise_vel_px: 0.2
+  contact_weight: 3.0

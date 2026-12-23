@@ -952,7 +952,8 @@ def cmd_rollout_check(args) -> int:
     for g in sorted({it["group"] for it in items} - {"seen"}):
         groups[g] = [i for i, it in enumerate(items) if it["group"] == g]
     kind = getattr(reader, "kind", "hidden")
-    out = {"run": rp.name, "flow": rblob["flow"], "reader": kind, "n": len(items), "seconds": round(time.time() - t0, 1),
+    out = {"run": rp.name, "flow": rblob["flow"], "reader": kind,
+           "contact_weight": rblob.get("contact_weight", 0.0), "n": len(items), "seconds": round(time.time() - t0, 1),
            "rows": {g: {"n": len(ix), "given_px_median": float(np.median([given_err[i] for i in ix])),
                         **{k: float(np.mean([verdicts[k][i] for i in ix])) for k in cols}}
                     for g, ix in groups.items() if ix},
@@ -990,6 +991,7 @@ def cmd_dynamics_check(args) -> int:
     out = dynamics_breakdown(dyn, items, args.given, MAX_COUNT, tol=args.tol)
     out |= {"run": rp.name, "substeps": blob.get("dynamics_substeps", 1),
             "kind": blob.get("dynamics_kind", "pairs"),
+            "contact_weight": blob.get("contact_weight", 0.0),
             "seconds": round(time.time() - t0, 1)}
     print(f"{rp.name}: the learned dynamics ({out['kind']}, {out['substeps']} sub-steps a frame) from the TRUE state "
           f"at frame {args.given}, {len(items)} seen collide test clips, every shape within "

@@ -83,6 +83,11 @@ class RolloutConfig:
     reader_clips: int = 32
     #: reuse a trained dynamics (another run's rollout.pt) and train only the reader
     dynamics_from: str | None = None
+    #: extra weight on the frames around a collision between two shapes (`contact_frames`:
+    #: the frame before, of and after it) in the dynamics loss: each such entry counts
+    #: 1 + contact_weight times. 0 = the plain loss, unchanged (docs/26 § Weighting the
+    #: loss toward collisions)
+    contact_weight: float = 0.0
     eval_every: int = 1000
     seed: int = 1337
 
@@ -389,18 +394,22 @@ def make_dynamics(kind: str, hidden: int, substeps: int) -> Dynamics:
 
 def dynamics_loss(dyn: Dynamics, states: torch.Tensor, present: torch.Tensor, start: int,
                   noise: float = 0.0, gen: torch.Generator | None = None,
-                  noise_vel: float | None = None) -> torch.Tensor:
+                  noise_vel: float | None = None, weight: torch.Tensor | None = None) -> torch.Tensor:
     """Roll from frame `start` of the simulator's states (`state_units`, `(B, T, S, 4)`) to the
     end, against the states the simulator recorded; `noise` (units) on the starting centres
-    and `noise_vel` (default the same) on its velocity."""
+    and `noise_vel` (default the same) on its velocity. `weight` `(B, T - start - 1, S)`
+    weighs each predicted (frame, shape); the mean is over the weights, so the loss keeps
+    its scale and all-ones weights give exactly the unweighted loss."""
     s0 = states[:, start]
     if noise > 0 or noise_vel:
         nv = noise if noise_vel is None else noise_vel
         scale = torch.tensor([noise, noise, nv, nv], device=s0.device)
         s0 = s0 + torch.randn(s0.shape, generator=gen).to(s0.device) * scale
     pred = dyn.roll(s0, present, states.shape[1] - 1 - start)
-    m = present[:, None, :, None].float()
-    return (((pred - states[:, start + 1:]) ** 2) * m).sum() / (m.sum() * 4 * pred.shape[1]).clamp(min=1)
+    m = present[:, None, :, None].float().expand(-1, pred.shape[1], -1, -1)
+    if weight is not None:
+        m = m * weight[..., None].to(m.dtype)
+    return (((pred - states[:, start + 1:]) ** 2) * m).sum() / (m.sum() * 4).clamp(min=1e-12)
 
 
 # ---- carrying forward ---------------------------------------------------------------------

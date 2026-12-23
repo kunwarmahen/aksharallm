@@ -511,3 +511,77 @@ def test_the_sharp_run_is_k10_with_a_pixel_reader_and_k10s_own_dynamics():
     assert {k for k in a if a[k] != b[k]} == {"reader_kind", "reader_from", "reader_steps", "dynamics_from"}
     assert b["reader_kind"] == "pixels" and b["reader_from"] is None
     assert b["dynamics_from"] == "checkpoints/rollout-collide-k10/rollout.pt"
+
+
+# ---- weighting the dynamics loss toward collisions ------------------------------------------
+
+def test_contact_frames_mark_the_frames_around_a_collision_and_not_a_wall():
+    from aksharallm.pictures.bounce import contact_frames
+    c = contact_frames([(4, 0, "shape"), (4, 1, "shape"), (2, 2, "top"), (7, 1, "shape-v")],
+                       slots=3, frames=8)
+    assert c[:, 0].nonzero()[0].tolist() == [3, 4, 5]
+    assert c[:, 1].nonzero()[0].tolist() == [3, 4, 5, 6, 7]
+    assert not c[:, 2].any()
+
+
+def test_all_ones_weights_give_exactly_the_plain_dynamics_loss():
+    import torch
+    from aksharallm.pictures.rollout import Dynamics, dynamics_loss
+    torch.manual_seed(0)
+    dyn = Dynamics(32)
+    for q in dyn.parameters():
+        torch.nn.init.normal_(q, std=0.1)
+    st = torch.randn(4, 8, 3, 4)
+    pres = torch.tensor([[1, 1, 0], [1, 1, 1], [1, 0, 0], [1, 1, 1]], dtype=torch.bool)
+    plain = dynamics_loss(dyn, st, pres, 2)
+    ones = dynamics_loss(dyn, st, pres, 2, weight=torch.ones(4, 5, 3))
+    assert torch.allclose(plain, ones, rtol=0, atol=1e-7)
+    # the plain loss is the mean squared error over present shapes, frames and the 4 numbers
+    pred = dyn.roll(st[:, 2], pres, 5)
+    m = pres[:, None, :, None].float()
+    want = (((pred - st[:, 3:]) ** 2) * m).sum() / (m.sum() * 4 * 5)
+    assert torch.allclose(plain, want, rtol=0, atol=1e-7)
+
+
+def test_a_weighted_entry_counts_more_in_the_dynamics_loss():
+    import torch
+    from aksharallm.pictures.rollout import Dynamics, dynamics_loss
+    dyn = Dynamics(32)                       # zero-init: carries every shape straight on
+    st = torch.zeros(1, 8, 2, 4)
+    st[0, 3:, 0, 0] = 1.0                    # shape 0 is off in every predicted frame
+    pres = torch.ones(1, 2, dtype=torch.bool)
+    w = torch.ones(1, 5, 2)
+    w[:, :, 0] = 4.0                         # ...and its frames are the weighted ones
+    plain = float(dynamics_loss(dyn, st, pres, 2))
+    heavy = float(dynamics_loss(dyn, st, pres, 2, weight=w))
+    assert abs(plain - 1 / 8) < 1e-6         # error 1 on 1 of 8 numbers per frame
+    assert abs(heavy - 4 / 20) < 1e-6        # weight 4 of a total 4*4 + 4*1 per frame
+    w2 = torch.ones(1, 5, 2)
+    w2[:, :, 1] = 4.0                        # weighting the shape that is right lowers it
+    assert float(dynamics_loss(dyn, st, pres, 2, weight=w2)) < plain
+
+
+def test_the_contact_weighted_run_is_k10_with_a_weighted_loss_and_the_pixel_reader():
+    from aksharallm.config import config_to_dict
+    from aksharallm.pictures.train_rollout import load_rollout_config
+    a = config_to_dict(load_rollout_config("configs/rollout-collide-k10.yaml"))
+    b = config_to_dict(load_rollout_config("configs/rollout-collide-contactw.yaml"))
+    for d in (a, b):
+        d.pop("name"), d.pop("out_dir")
+    assert {k for k in a if a[k] != b[k]} == {"contact_weight", "reader_kind", "reader_from"}
+    assert a["contact_weight"] == 0 and b["contact_weight"] > 0
+    assert b["reader_from"] == "checkpoints/rollout-collide-sharp/rollout.pt"
+    assert b["reader_kind"] == "pixels" and b["dynamics_from"] is None
+
+
+def test_a_borrowed_reader_must_be_the_kind_the_config_names(tmp_path):
+    from aksharallm.pictures.train_rollout import borrow_reader
+    R.save_parts(tmp_path, R.RolloutConfig(reader_kind="pixels"), R.PixelReader(8, 2),
+                 R.Dynamics(16), {"flow": "x.pt"})
+    path = str(tmp_path / "rollout.pt")
+    got = borrow_reader(R.RolloutConfig(flow="x.pt", reader_from=path, reader_kind="pixels"), "cpu")
+    assert got.kind == "pixels"
+    with pytest.raises(SystemExit, match="reader_kind"):
+        borrow_reader(R.RolloutConfig(flow="x.pt", reader_from=path, reader_kind="hidden"), "cpu")
+    with pytest.raises(SystemExit, match="not y.pt"):
+        borrow_reader(R.RolloutConfig(flow="y.pt", reader_from=path, reader_kind="pixels"), "cpu")

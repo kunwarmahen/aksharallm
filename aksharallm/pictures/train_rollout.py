@@ -169,15 +169,10 @@ def main(argv=None) -> int:
     pixels = cfg.reader_kind == "pixels"
     if cfg.reader_kind not in ("hidden", "pixels"):
         raise SystemExit(f"reader_kind must be 'hidden' or 'pixels', not {cfg.reader_kind!r}")
-    if pixels and cfg.reader_from:
-        raise SystemExit("reader_from borrows a reader; a pixel reader is trained here")
     reader = (PixelReader(cfg.reader_width, cfg.reader_blocks) if pixels else
               ShapeReader(fc.d_model, fc.grid, cell_px, cfg.reader_hidden)).to(device)
     if cfg.reader_from:
-        from .rollout import load_parts
-        reader, _, rb = load_parts(cfg.reader_from, device)
-        if Path(rb["flow"]).resolve() != Path(cfg.flow).resolve():
-            raise SystemExit(f"{cfg.reader_from}'s reader read {rb['flow']}, not {cfg.flow}")
+        reader = borrow_reader(cfg, device)
     dyn = make_dynamics(cfg.dynamics_kind, cfg.dynamics_hidden, cfg.dynamics_substeps).to(device)
     dyn_steps = cfg.dynamics_steps
     if cfg.dynamics_from:
@@ -226,7 +221,10 @@ def main(argv=None) -> int:
 
     # 1. the reader
     rng = np.random.default_rng(cfg.seed)
-    if pixels:
+    if pixels and cfg.reader_from:
+        va = np.asarray(val_ds.index[:512])
+        rv = pixel_reader_val(reader, render_masks(cfg.latents, va), states, masks, va, c, device)
+    elif pixels:
         rv = train_pixel_reader(cfg, reader, train_ds, val_ds, states, masks, c, device, rng, logf)
     else:
         rv = train_hidden_reader(cfg, model, reader, train_ds, val_ds, states, masks, device, rng, logf)
@@ -319,6 +317,19 @@ def train_pixel_reader(cfg, reader, train_ds, val_ds, states, masks, c, device, 
     return pixel_reader_val(reader, px_va, states, masks, va, c, device)
 
 
+def borrow_reader(cfg, device):
+    """`reader_from`'s trained reader, refused if it is another kind or read another model."""
+    from .rollout import load_parts
+    reader, _, blob = load_parts(cfg.reader_from, device)
+    got = getattr(reader, "kind", "hidden")
+    if got != cfg.reader_kind:
+        raise SystemExit(f"{cfg.reader_from} holds a {got!r} reader; this config says "
+                         f"reader_kind {cfg.reader_kind!r}")
+    if Path(blob["flow"]).resolve() != Path(cfg.flow).resolve():
+        raise SystemExit(f"{cfg.reader_from}'s reader read {blob['flow']}, not {cfg.flow}")
+    return reader
+
+
 def rest(cfg, model, reader, dyn, dyn_steps, train_ds, val_ds, states, masks, c, device, rng,
          logf, rv, out_dir, log_session, run_t0):
     from .flow import STATE_SCALE, state_units
@@ -335,6 +346,14 @@ def rest(cfg, model, reader, dyn, dyn_steps, train_ds, val_ds, states, masks, c,
     val_idx = np.asarray(val_ds.index)
     best = BestWeights()
     skipped = 0
+    contact = None
+    if cfg.contact_weight and dyn_steps:
+        from .bounce import corpus_contacts
+        contact = torch.from_numpy(corpus_contacts(cfg.latents)).to(device)
+        ti = torch.from_numpy(tr).to(device)
+        share = float(contact[ti, c:].sum() / (mk[ti].sum() * (su.shape[1] - c)))
+        print(f"contact    frames around a collision weigh {1 + cfg.contact_weight:g}x in the "
+              f"loss ({share:.0%} of the predicted (frame, shape) entries)")
     for step in range(dyn_steps):
         lr = cfg.dynamics_lr * min(1.0, (step + 1) / 500) * 0.5 * (1 + np.cos(np.pi * step / cfg.dynamics_steps))
         for gp in opt.param_groups:
@@ -342,7 +361,8 @@ def rest(cfg, model, reader, dyn, dyn_steps, train_ds, val_ds, states, masks, c,
         idx = torch.from_numpy(rng.choice(tr, size=cfg.dynamics_batch)).to(device)
         # mostly from the last given frame, as it is used; sometimes earlier, for more examples
         start = c - 1 if rng.random() < 0.7 else int(rng.integers(0, su.shape[1] - 2))
-        loss = dynamics_loss(dyn, su[idx], mk[idx], start, noise, gen, noise_vel)
+        w = None if contact is None else 1 + cfg.contact_weight * contact[idx, start + 1:].float()
+        loss = dynamics_loss(dyn, su[idx], mk[idx], start, noise, gen, noise_vel, weight=w)
         if not guarded_step(dyn.parameters(), opt, loss, 1.0):
             skipped += 1
         if step % 500 == 0 or step == cfg.dynamics_steps - 1:
@@ -377,7 +397,8 @@ def rest(cfg, model, reader, dyn, dyn_steps, train_ds, val_ds, states, masks, c,
                                            "dynamics_val_px": dm, "dynamics_val_p90_px": dp,
                                            "dynamics_step": best.step, "skipped_steps": skipped,
                                            "reader_kind": cfg.reader_kind,
-                                           "dynamics_from": cfg.dynamics_from})
+                                           "dynamics_from": cfg.dynamics_from,
+                                           "contact_weight": cfg.contact_weight})
     last = (0 if cfg.reader_from else cfg.reader_steps) + dyn_steps - 1
     log_session("session_end", reason="max_steps", last_step=last, trained_to=last,
                 elapsed=time.time() - run_t0)

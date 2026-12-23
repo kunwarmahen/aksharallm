@@ -96,7 +96,9 @@ is not its own either: it reads states made from the autoencoder's latent, which
 centre ~0.3 px, so `reader_kind: pixels` reads the given frames themselves (blob centres there
 are 0.12 px off) with a small CNN, keeping k10's dynamics. It worked (night of 2026-12-13):
 from its numbers the exact simulator keeps 77.7% of colliding clips (64.0% before), the learned
-ones 47.2% (39.1%), and the drawing 45.3% (36.0%), so the dynamics is now the larger loss. The
-hidden-state reader stays
+ones 47.2% (39.1%), and the drawing 45.3% (36.0%), so the dynamics is now the larger loss.
+Its training error averages over every shape in every frame, most of them moving straight, so
+`contact_weight` counts the frames around each collision four times
+(`rollout-collide-contactw`, queued for the night of 2026-12-23). The hidden-state reader stays
 tied to the model it was trained beside; `bounce-report --state-from rollout` makes the
 numbers there and hands them to whichever model draws.
