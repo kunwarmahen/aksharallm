@@ -99,6 +99,8 @@ from its numbers the exact simulator keeps 77.7% of colliding clips (64.0% befor
 ones 47.2% (39.1%), and the drawing 45.3% (36.0%), so the dynamics is now the larger loss.
 Its training error averages over every shape in every frame, most of them moving straight, so
 `contact_weight` counts the frames around each collision four times
-(`rollout-collide-contactw`, queued for the night of 2026-12-23). The hidden-state reader stays
+(`rollout-collide-contactw`). It made things worse (night of 2026-12-23): 51.9% of colliding
+clips from the true state against 55.9%, and the drawing 40.6% against 45.3%, so where a loss
+puts its weight is not the same as where a model gets better. The hidden-state reader stays
 tied to the model it was trained beside; `bounce-report --state-from rollout` makes the
 numbers there and hands them to whichever model draws.

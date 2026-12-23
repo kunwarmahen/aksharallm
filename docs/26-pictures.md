@@ -20,7 +20,7 @@ circles" and writes those integers. The rest of the chapter goes the way real im
 | G4c, larger | the same recipe at 128×128, same compression and token count | autoencoder top 5 31% (was 26%); drawings sharper but top 5 at g1 18% vs 22% (p 0.025) | [Larger photos](#larger-photos-built-2026-11-24) |
 | G5 | eight frames at once: shapes that move as the caption says | every frame right and moved the right way: 86% seen, 87% on circles moving up (never trained), motion 98–100%; a 39M model 95% / 97.5% | [G5](#g5-moving-pictures-2026-11-25) |
 | G5b | bouncing shapes: the next frames predicted from the first, against the simulator | two given frames: bounces learned but speed misread, 20% of seen clips within 2 px in every frame; three given 74%; **four given 97%** | [G5b](#g5b-bouncing-shapes-2026-11-27) |
-| G5c | collisions: the shapes also bounce off each other, elastically (the exact physics from the pixels: 75% of colliding clips) | learned which way shapes turn (94% of after-collision frames, vs 3% for the bounce-only model) but not exactly: 3.3% of colliding clips within 2 px (walls-only 4.0%), **6.9% at twice the steps**; colliding triangles, never trained, follow in 44–50%; a held-out collision **angle** follows in 91% (the rule transfers); 2× size and 4× data no better than 2× steps. Then the problem was posed as numbers: a state head (10.1%), drawn from its numbers (12.1%), and **find, then carry forward** (a per-patch reader + learned dynamics): **36.0%** of colliding clips drawn within 2 px from k10's numbers (the numbers 39.1%; from true numbers it draws 100%). A contact-only dynamics ties k10; a reader of the given frames' pixels lifts it to **45.3%** (numbers 47.2%; exact physics from its reading 77.7%, past simulator-from-pixels' 74.8%), so the learned dynamics is now the biggest loss; a run whose loss counts collisions 4x is queued | [G5c](#g5c-collisions-2026-12-01) |
+| G5c | collisions: the shapes also bounce off each other, elastically (the exact physics from the pixels: 75% of colliding clips) | learned which way shapes turn (94% of after-collision frames, vs 3% for the bounce-only model) but not exactly: 3.3% of colliding clips within 2 px (walls-only 4.0%), **6.9% at twice the steps**; colliding triangles, never trained, follow in 44–50%; a held-out collision **angle** follows in 91% (the rule transfers); 2× size and 4× data no better than 2× steps. Then the problem was posed as numbers: a state head (10.1%), drawn from its numbers (12.1%), and **find, then carry forward** (a per-patch reader + learned dynamics): **36.0%** of colliding clips drawn within 2 px from k10's numbers (the numbers 39.1%; from true numbers it draws 100%). A contact-only dynamics ties k10; a reader of the given frames' pixels lifts it to **45.3%** (numbers 47.2%; exact physics from its reading 77.7%, past simulator-from-pixels' 74.8%), so the learned dynamics is now the biggest loss; counting collisions 4x in the dynamics' loss made it worse (40.6% drawn) | [G5c](#g5c-collisions-2026-12-01) |
 
 Lessons 29–42 break one piece each: the judge, guidance, the velocity, the latent's scale, a
 held-out phrasing, the contrastive targets, the side the padding goes on, the sign of the
@@ -2657,6 +2657,54 @@ collides, so the seen row is read too. `logs/queue/contactw-1223.sh` trains it i
 window (about 4 hours), then runs `rollout-check`, `dynamics-check` and
 `flow-collide-shapes-cond-sharp` drawn from its numbers, paired against `rollout-collide-sharp`.
 The Pictures tab's two rollout tables say in their caption when a run was trained this way.
+
+#### Measured (night of 2026-12-23): it made the dynamics worse
+
+Training took 2 h 09 min (0.13 s/step, the card to itself), 60,000 steps, none skipped; the kept
+weights are the last. The plain validation error ended at 1.33 px (median worst centre over 5
+frames), against k10's 1.21.
+
+The check passed: with the same reader, reader + exact came out at 77.7% of colliding clips, as
+for `rollout-collide-sharp`, so the loss is the only thing that changed. And everything moved the
+wrong way:
+
+| within 2 px in every judged frame | sharp (plain loss) | contactw (collisions 4x) |
+|---|---|---|
+| colliding, true start + learned dynamics | 55.9% | 51.9% |
+| colliding, reader + learned dynamics | 47.2% | 44.4% (paired p 0.16) |
+| colliding, drawn by cond-sharp | 45.3% | 40.6% (39–65, p 0.014) |
+| seen, drawn | 63.4% | 59.8% (51–84, p 0.006) |
+| apart, reader + learned | 93.2% | 89.8% |
+| triangles colliding (held out), drawn | 38.3% | 35.0% (p 0.59) |
+| purple triangles (held out), drawn | 57.5% | 57.5% |
+
+`dynamics-check`, from the true state (k10's dynamics is the plain-loss one):
+
+| | k10 | contactw |
+|---|---|---|
+| colliding, learned | 57.2% | 51.9% |
+| colliding, learned then exact (the approach) | 69.7% | 65.8% |
+| colliding, exact then learned (the collision and after) | 58.1% | 52.3% |
+| approach error at the frame before contact, median | 0.36 px | 0.40 px |
+| velocity error after a collision, along / across the normal | 0.32 / 0.18 px/frame | 0.47 / 0.21 |
+| speed lost in a collision (signed median) | 0.13 px/frame | 0.25 |
+| wall only, learned | 96.6% | 95.1% |
+
+The collisions got worse too, which is the part that was weighted. After a collision it loses
+twice the speed k10 does. So counting those frames more did not buy precision there; it made the
+whole motion rougher, walls and straight runs included. Why is not measured. One reading that
+fits: the weighted frames are also where the error is largest, so the weighting mostly turned up
+the noise in the gradient, and the straight motion every collision starts from was trained less.
+
+One run each, one seed. Two runs of different recipes have come within 0.1 point of each other
+before (the contact rerun and k10: 55.8 and 55.9%), but the noise between two seeds of the same
+recipe has never been measured, so a 4-point gap on the numbers is not certainly real. The drawing
+difference is significant (p 0.014 on colliding clips, 0.006 on seen). Either way it did not help,
+and `rollout-collide-sharp` (k10's dynamics) stays the one to use.
+
+Three tries at the dynamics now: the free pair messages (k10), a contact-only rule, and this loss.
+They give 55.9, 55.8 and 51.9% from the true state. A seed rerun of k10 would say how much of
+any gap is noise before a fourth variant is tried.
 
 ## Traps to keep
 
