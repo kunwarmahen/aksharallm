@@ -2706,6 +2706,17 @@ Three tries at the dynamics now: the free pair messages (k10), a contact-only ru
 They give 55.9, 55.8 and 51.9% from the true state. A seed rerun of k10 would say how much of
 any gap is noise before a fourth variant is tried.
 
+#### How far apart are two seeds? (queued for the night of 2026-12-24)
+
+`configs/rollout-collide-k10-seed2.yaml` is `rollout-collide-sharp` exactly (k10's dynamics recipe
+over the same borrowed pixel reader) with `seed: 2` in place of 1337. The seed sets the dynamics'
+initial weights, its batches and the noise on its inputs; the train/validation split is by index
+and does not move. A test pins the config to k10's with only the seed and the borrowed reader
+changed. Against `rollout-collide-sharp`, reader + exact must again be 77.7%, and every other
+difference is the spread between two runs of one recipe: the size a gap between two recipes has
+to beat before it means anything. `logs/queue/seed-1224.sh` trains it (about 2 hours) and runs
+the same checks and paired comparisons as the collision-weighted run.
+
 ## Traps to keep
 
 1. **A score that borrows a name it does not earn.** There is no FID here: FID needs a

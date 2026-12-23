@@ -585,3 +585,15 @@ def test_a_borrowed_reader_must_be_the_kind_the_config_names(tmp_path):
         borrow_reader(R.RolloutConfig(flow="x.pt", reader_from=path, reader_kind="hidden"), "cpu")
     with pytest.raises(SystemExit, match="not y.pt"):
         borrow_reader(R.RolloutConfig(flow="y.pt", reader_from=path, reader_kind="pixels"), "cpu")
+
+
+def test_the_seed_rerun_is_k10_with_only_the_seed_and_the_borrowed_pixel_reader_changed():
+    from aksharallm.config import config_to_dict
+    from aksharallm.pictures.train_rollout import load_rollout_config
+    a = config_to_dict(load_rollout_config("configs/rollout-collide-k10.yaml"))
+    b = config_to_dict(load_rollout_config("configs/rollout-collide-k10-seed2.yaml"))
+    for d in (a, b):
+        d.pop("name"), d.pop("out_dir")
+    assert {k for k in a if a[k] != b[k]} == {"seed", "reader_kind", "reader_from"}
+    assert b["reader_from"] == "checkpoints/rollout-collide-sharp/rollout.pt"
+    assert b["reader_kind"] == "pixels" and b["contact_weight"] == 0

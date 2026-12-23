@@ -1,0 +1,19 @@
+# G5c, how much do two runs of one recipe differ? (docs/26 § Weighting the loss toward
+# collisions → How far apart are two seeds?). Three dynamics recipes gave 55.9, 55.8 and 51.9% of
+# colliding clips from the true state, and the spread between two seeds of the same recipe has
+# never been measured. This is rollout-collide-sharp exactly, k10's dynamics recipe over the same
+# borrowed pixel reader, with only the seed changed: the dynamics' initial weights, its batches and
+# its input noise. The train/val split is by index and does not move with the seed.
+rollout:
+  name: rollout-collide-k10-seed2
+  flow: checkpoints/flow-collide-shapes-cond/ckpt_best.pt
+  latents: data/pictures/latents-ae-shapes-collide48k
+  out_dir: checkpoints/rollout-collide-k10-seed2
+  reader_from: checkpoints/rollout-collide-sharp/rollout.pt
+  reader_kind: pixels
+  dynamics_substeps: 10
+  dynamics_steps: 60000
+  dynamics_batch: 2048
+  input_noise_px: 0.3
+  input_noise_vel_px: 0.2
+  seed: 2

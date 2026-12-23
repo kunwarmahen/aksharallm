@@ -980,7 +980,9 @@ goes after it: k10's recipe with the frames around each collision counting four 
 training loss (`contact_weight: 3.0`; doc 26 § Weighting the loss toward collisions). Run the night
 of 2026-12-23, it made things worse: 51.9% of colliding clips from the true state (55.9%), drawn
 40.6% (45.3%, paired p 0.014), and it lost more speed in the collisions it was weighted toward.
-`rollout-collide-sharp` stays the one to use.
+`rollout-collide-sharp` stays the one to use. Whether a 4-point gap is real depends on how far
+two seeds of one recipe land apart, so `configs/rollout-collide-k10-seed2.yaml` (the same recipe,
+seed 2) is queued for the night of 2026-12-24.
 
 **How you know G2 worked:** first run, 56 minutes on the card: 99% of seen captions and 100% of
 the never-seen purple triangles drawn right, against 89% / 70% for the best G1, no copies.
