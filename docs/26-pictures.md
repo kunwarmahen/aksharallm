@@ -20,7 +20,7 @@ circles" and writes those integers. The rest of the chapter goes the way real im
 | G4c, larger | the same recipe at 128×128, same compression and token count | autoencoder top 5 31% (was 26%); drawings sharper but top 5 at g1 18% vs 22% (p 0.025) | [Larger photos](#larger-photos-built-2026-11-24) |
 | G5 | eight frames at once: shapes that move as the caption says | every frame right and moved the right way: 86% seen, 87% on circles moving up (never trained), motion 98–100%; a 39M model 95% / 97.5% | [G5](#g5-moving-pictures-2026-11-25) |
 | G5b | bouncing shapes: the next frames predicted from the first, against the simulator | two given frames: bounces learned but speed misread, 20% of seen clips within 2 px in every frame; three given 74%; **four given 97%** | [G5b](#g5b-bouncing-shapes-2026-11-27) |
-| G5c | collisions: the shapes also bounce off each other, elastically (the exact physics from the pixels: 75% of colliding clips) | learned which way shapes turn (94% of after-collision frames, vs 3% for the bounce-only model) but not exactly: 3.3% of colliding clips within 2 px (walls-only 4.0%), **6.9% at twice the steps**; colliding triangles, never trained, follow in 44–50%; a held-out collision **angle** follows in 91% (the rule transfers); 2× size and 4× data no better than 2× steps. Then the problem was posed as numbers: a state head (10.1%), drawn from its numbers (12.1%), and **find, then carry forward** (a per-patch reader + learned dynamics): **36.0%** of colliding clips drawn within 2 px from k10's numbers (the numbers 39.1%; from true numbers it draws 100%). A contact-only dynamics ties k10; a reader of the given frames' pixels lifts it to **45.3%** (numbers 47.2%; exact physics from its reading 77.7%, past simulator-from-pixels' 74.8%), so the learned dynamics is now the biggest loss; counting collisions 4x in the dynamics' loss made it worse (40.6% drawn); a seed rerun of the plain recipe is queued to size the noise between two runs | [G5c](#g5c-collisions-2026-12-01) |
+| G5c | collisions: the shapes also bounce off each other, elastically (the exact physics from the pixels: 75% of colliding clips) | learned which way shapes turn (94% of after-collision frames, vs 3% for the bounce-only model) but not exactly: 3.3% of colliding clips within 2 px (walls-only 4.0%), **6.9% at twice the steps**; colliding triangles, never trained, follow in 44–50%; a held-out collision **angle** follows in 91% (the rule transfers); 2× size and 4× data no better than 2× steps. Then the problem was posed as numbers: a state head (10.1%), drawn from its numbers (12.1%), and **find, then carry forward** (a per-patch reader + learned dynamics): **36.0%** of colliding clips drawn within 2 px from k10's numbers (the numbers 39.1%; from true numbers it draws 100%). A contact-only dynamics ties k10; a reader of the given frames' pixels lifts it to **45.3%** (numbers 47.2%; exact physics from its reading 77.7%, past simulator-from-pixels' 74.8%), so the learned dynamics is now the biggest loss; counting collisions 4x in the dynamics' loss looked worse (40.6% drawn), but a second seed of the plain recipe moved 6 points (62.0 vs 55.9% from the true state), more than any recipe gap, so recipe comparisons need several seeds | [G5c](#g5c-collisions-2026-12-01) |
 
 Lessons 29–42 break one piece each: the judge, guidance, the velocity, the latent's scale, a
 held-out phrasing, the contrastive targets, the side the padding goes on, the sign of the
@@ -2706,7 +2706,7 @@ Three tries at the dynamics now: the free pair messages (k10), a contact-only ru
 They give 55.9, 55.8 and 51.9% from the true state. A seed rerun of k10 would say how much of
 any gap is noise before a fourth variant is tried.
 
-#### How far apart are two seeds? (queued for the night of 2026-12-24)
+#### How far apart are two seeds? (measured, night of 2026-12-24)
 
 `configs/rollout-collide-k10-seed2.yaml` is `rollout-collide-sharp` exactly (k10's dynamics recipe
 over the same borrowed pixel reader) with `seed: 2` in place of 1337. The seed sets the dynamics'
@@ -2716,6 +2716,41 @@ changed. Against `rollout-collide-sharp`, reader + exact must again be 77.7%, an
 difference is the spread between two runs of one recipe: the size a gap between two recipes has
 to beat before it means anything. `logs/queue/seed-1224.sh` trains it (about 2 hours) and runs
 the same checks and paired comparisons as the collision-weighted run.
+
+**Measured: further apart than any recipe change so far.** It trained in 2 h 11 min (val median
+1.19 px against 1.21). Reader + exact came out at 77.7% again, given-frame error 0.23 px, both
+bit-identical, so only the dynamics changed. Within 2 px in every predicted frame, 547 colliding
+clips, paired per clip (seed 2 only – seed 1337 only):
+
+| colliding clips | seed 1337 (`rollout-collide-sharp`) | seed 2 | paired |
+|---|---|---|---|
+| truth + learned | 55.9% | **62.0%** | 66–33, p 0.001 |
+| reader + learned | 47.2% | **51.2%** | 63–41, p 0.04 |
+| drawn by cond-sharp | 45.3% | **46.8%** | 62–54, p 0.52 |
+| seen, drawn (900) | 63.4% | 64.2% | 75–68, p 0.62 |
+| dynamics-check, learned | 57.2% | 61.8% | |
+| approach, px off before contact | 0.36 | 0.34 | |
+| velocity error along / across the normal, px/frame | 0.32 / 0.18 | 0.36 / 0.18 | |
+
+The two seeds differ by **6 points** on the dynamics' own number, and the paired test calls it
+significant. That test asks whether *these two trained models* differ on *these clips*, and they
+do. It does not ask whether the *recipes* differ, because it cannot see how much a recipe moves from
+one training run to the next. Set beside the gaps measured earlier:
+
+- **contact dynamics, 55.8% against 55.9%:** the tie stands, but "ties" now means only "inside a
+  6-point spread". It is not evidence that the contact form is equal to the free one.
+- **collision weighting, 51.9% against 55.9% (truth + learned) and 40.6% against 45.3% drawn
+  (p 0.014):** both gaps are smaller than the distance between two seeds of the unweighted recipe
+  (6.1 points, and seed 2 beats the weighted run 86–31 on the same clips). "Made it worse" was a
+  claim about one run each. It is **not established**. Read it as "did not help by more than the
+  seed noise".
+- **The drawing barely moves** (45.3 against 46.8%) while the numbers move 4 points: the drawing's
+  own sampling noise (§ bias or noise) is large next to this, so the drawn row is the weaker witness.
+
+So a recipe comparison of these dynamics needs **several seeds on each side**, compared by the
+spread of their means, before a gap of a few points means anything. Seed 2 is now the best
+single dynamics (and cond-sharp draws 46.8% of colliding clips from its numbers, the best single
+draw so far), but it is the same recipe: it is a luckier run, not a better method.
 
 ## Traps to keep
 

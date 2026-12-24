@@ -102,6 +102,8 @@ Its training error averages over every shape in every frame, most of them moving
 (`rollout-collide-contactw`). It made things worse (night of 2026-12-23): 51.9% of colliding
 clips from the true state against 55.9%, and the drawing 40.6% against 45.3%, so where a loss
 puts its weight is not the same as where a model gets better. How big a gap has to be to
-mean anything is the next question: the same recipe with another seed is queued. The hidden-state reader stays
+mean anything was the next question, and the answer is "bigger than that": the same recipe with seed 2
+(2026-12-24) reaches 62.0% from the true state against 55.9%, so a single run of each recipe cannot
+settle a 4-point gap. The hidden-state reader stays
 tied to the model it was trained beside; `bounce-report --state-from rollout` makes the
 numbers there and hands them to whichever model draws.
