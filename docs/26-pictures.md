@@ -2752,6 +2752,14 @@ spread of their means, before a gap of a few points means anything. Seed 2 is no
 single dynamics (and cond-sharp draws 46.8% of colliding clips from its numbers, the best single
 draw so far), but it is the same recipe: it is a luckier run, not a better method.
 
+**Three seeds a recipe (queued for the nights from 2026-12-25).** `configs/rollout-collide-k10-seed3.yaml`
+and `-seed4.yaml` give k10's recipe three more runs beside seeds 1337 and 2, and
+`configs/rollout-collide-contactw-seed2.yaml` and `-seed3.yaml` give the collision-weighted recipe
+three in all; each differs from its recipe's first run only in `seed` (a test pins it).
+`logs/queue/seeds-1225.sh` trains two a night, each followed by the same rollout-check,
+dynamics-check, drawing and paired compare against its recipe's seed-1337 run. The recipes are then
+compared by their runs' means and spread, not by one clip-paired test.
+
 ## Traps to keep
 
 1. **A score that borrows a name it does not earn.** There is no FID here: FID needs a

@@ -597,3 +597,20 @@ def test_the_seed_rerun_is_k10_with_only_the_seed_and_the_borrowed_pixel_reader_
     assert {k for k in a if a[k] != b[k]} == {"seed", "reader_kind", "reader_from"}
     assert b["reader_from"] == "checkpoints/rollout-collide-sharp/rollout.pt"
     assert b["reader_kind"] == "pixels" and b["contact_weight"] == 0
+
+
+@pytest.mark.parametrize("base, run", [
+    ("rollout-collide-k10-seed2", "rollout-collide-k10-seed3"),
+    ("rollout-collide-k10-seed2", "rollout-collide-k10-seed4"),
+    ("rollout-collide-contactw", "rollout-collide-contactw-seed2"),
+    ("rollout-collide-contactw", "rollout-collide-contactw-seed3"),
+])
+def test_each_extra_seed_changes_only_the_seed(base, run):
+    from aksharallm.config import config_to_dict
+    from aksharallm.pictures.train_rollout import load_rollout_config
+    a = config_to_dict(load_rollout_config(f"configs/{base}.yaml"))
+    b = config_to_dict(load_rollout_config(f"configs/{run}.yaml"))
+    assert b["name"] == run and b["out_dir"] == f"checkpoints/{run}"
+    for d in (a, b):
+        d.pop("name"), d.pop("out_dir")
+    assert {k for k in a if a[k] != b[k]} == {"seed"}

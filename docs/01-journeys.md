@@ -985,7 +985,9 @@ Whether a 4-point gap is real depends on how far two seeds of one recipe land ap
 lands **6 points** from the first seed (62.0 against 55.9% of colliding clips from the true state,
 paired p 0.001; drawn 46.8 against 45.3%). That is larger than the contact (55.8%) and weighted
 (51.9%) gaps, so neither result is established: comparing recipes here needs several seeds each
-(doc 26 § How far apart are two seeds?). Seed 2 is the best single dynamics so far.
+(doc 26 § How far apart are two seeds?). Seed 2 is the best single dynamics so far. Two more seeds
+of each recipe (`configs/rollout-collide-k10-seed3.yaml`, `-seed4`, `rollout-collide-contactw-seed2`,
+`-seed3`) are queued for the nights from 2026-12-25, so each recipe is judged on three runs.
 
 **How you know G2 worked:** first run, 56 minutes on the card: 99% of seen captions and 100% of
 the never-seen purple triangles drawn right, against 89% / 70% for the best G1, no copies.

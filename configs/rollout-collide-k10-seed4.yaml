@@ -1,0 +1,17 @@
+# G5c, more seeds of k10's dynamics recipe (docs/26 § How far apart are two seeds?). Seeds 1337
+# (rollout-collide-sharp) and 2 landed 6 points apart on colliding clips from the true state, more
+# than any recipe change measured, so each recipe gets three seeds and recipes are compared by the
+# spread of their runs. This is rollout-collide-sharp exactly with only the seed changed.
+rollout:
+  name: rollout-collide-k10-seed4
+  flow: checkpoints/flow-collide-shapes-cond/ckpt_best.pt
+  latents: data/pictures/latents-ae-shapes-collide48k
+  out_dir: checkpoints/rollout-collide-k10-seed4
+  reader_from: checkpoints/rollout-collide-sharp/rollout.pt
+  reader_kind: pixels
+  dynamics_substeps: 10
+  dynamics_steps: 60000
+  dynamics_batch: 2048
+  input_noise_px: 0.3
+  input_noise_vel_px: 0.2
+  seed: 4

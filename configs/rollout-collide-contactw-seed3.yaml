@@ -1,0 +1,18 @@
+# G5c, more seeds of the collision-weighted dynamics recipe (docs/26 § How far apart are two
+# seeds?). rollout-collide-contactw (seed 1337) looked worse than k10, but two seeds of k10 landed
+# 6 points apart, so the weighted recipe also gets three seeds. This is rollout-collide-contactw
+# exactly with only the seed changed.
+rollout:
+  name: rollout-collide-contactw-seed3
+  flow: checkpoints/flow-collide-shapes-cond/ckpt_best.pt
+  latents: data/pictures/latents-ae-shapes-collide48k
+  out_dir: checkpoints/rollout-collide-contactw-seed3
+  reader_from: checkpoints/rollout-collide-sharp/rollout.pt
+  reader_kind: pixels
+  dynamics_substeps: 10
+  dynamics_steps: 60000
+  dynamics_batch: 2048
+  input_noise_px: 0.3
+  input_noise_vel_px: 0.2
+  contact_weight: 3.0
+  seed: 3
